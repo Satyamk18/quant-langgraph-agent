@@ -215,9 +215,49 @@ docker compose up -d mcp-server
 
 ---
 
+## 🔍 Observability, Telemetry & Checkpoint Persistence
+
+AlphaAgent includes built-in **persistent superstep checkpointing** and **OpenTelemetry (OTel) + LangSmith observability** so every run is durable, auditable, and ready for enterprise APM platforms (New Relic, Datadog, Grafana Tempo).
+
+### 1. Persistent SQLite Checkpointing (`src/checkpoint.py`)
+- **WAL-Mode SQLite Saver**: `SqliteCheckpointSaver` persists LangGraph `checkpoints`, `checkpoint_blobs`, and `checkpoint_writes` to `data/checkpoints.sqlite` using Write-Ahead Logging (`PRAGMA journal_mode=WAL`) so concurrent reads never block writes.
+- **Session Resume & Time-Travel**: Every workflow run is keyed by a `thread_id`. If a run is interrupted or crashes, you can inspect or resume it from the exact last superstep:
+  ```bash
+  # Run with an explicit thread ID and print full telemetry
+  python main.py -q "Backtest 20/50 SMA on NVDA" --thread-id nvda-run-1 --telemetry
+
+  # Inspect all persisted superstep checkpoints for a thread
+  python main.py --history --thread-id nvda-run-1
+
+  # List recent persisted threads
+  python main.py --list-threads
+
+  # Resume an interrupted thread from its latest checkpoint
+  python main.py --resume --thread-id nvda-run-1
+  ```
+- **Backend Toggle**: Set `ALPHA_CHECKPOINT_BACKEND=memory` for ephemeral runs or `ALPHA_CHECKPOINT_BACKEND=sqlite` (default) for disk persistence.
+
+### 2. Dual-Mode Observability (`src/observability.py`)
+- **Zero-Config Local Persistence**: Every run automatically records a hierarchical parent-child span tree to `data/traces.jsonl` and structured JSON logs (with correlated `trace_id` and `span_id`) to `data/alpha_agent.log`.
+- **Unified Trace Tree**: `AlphaObservabilityCallbackHandler` links LangGraph node spans (`node.*`), LLM spans (`llm.*` with `gen_ai.usage.*` token counts), and tool spans (`sandbox.execute_backtest_code`, `rag.query_filings`, `yfinance.fetch_financial_metrics`, `mcp.*`) under a single `trace_id`.
+- **Stream to New Relic / Any OTLP Platform + LangSmith**:
+  ```ini
+  # Stream OTel spans over gRPC (:4317) to New Relic, Grafana Tempo, or an OTel Collector
+  OTEL_SERVICE_NAME=alpha-agent
+  OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.nr-data.net:4317
+  OTEL_EXPORTER_OTLP_HEADERS=api-key=<YOUR_NEW_RELIC_INGEST_LICENSE_KEY>
+
+  # Optional: Enable LangSmith in parallel for prompt replay & dataset evals
+  LANGSMITH_TRACING=true
+  LANGSMITH_API_KEY=<YOUR_LANGSMITH_KEY>
+  LANGSMITH_PROJECT=alpha-agent
+  ```
+
+---
+
 ## 🧪 Automated Test Suites
 
-AlphaAgent includes **4 automated test suites** (20 tests total, 100% passing) validating every layer:
+AlphaAgent includes **6 automated test suites** (30 tests total) validating every layer:
 
 ### 1. Zero-Trust Security & AST Linter Suite (7/7 Passed)
 Validates Defense-in-Depth against adversarial injection, socket egress, dynamic eval, and dunder escape:
@@ -249,6 +289,12 @@ Validates Chief Risk Officer veto policies (Drawdown > 15%, Sharpe < 1.0), re-he
 python tests/test_multi_agent.py
 ```
 
+### 6. Observability & Checkpoint Persistence Suite (5/5 Passed)
+Validates SQLite WAL checkpoint persistence across restarts, interrupt/resume, hierarchical OTel span trees, token tracking, and OTLP/LangSmith config reporting:
+```bash
+python tests/test_observability_and_persistence.py
+```
+
 ---
 
 ## 📁 Project Structure
@@ -261,6 +307,8 @@ alpha-agent/
 ├── .dockerignore             # Excludes local virtualenvs, keys, and caches
 ├── src/
 │   ├── state.py              # Multi-Agent AgentState TypedDict schema & risk contracts
+│   ├── checkpoint.py         # WAL-enabled SQLite LangGraph checkpointer (thread persistence)
+│   ├── observability.py      # OpenTelemetry spans, OTLP gRPC exporter & structured JSON logs
 │   ├── graph.py              # Dual-loop StateGraph (Inner code healing + Outer risk re-hedging)
 │   ├── prompts.py            # Prompts for CIO, Quant, CFA, Forensic Auditor & Risk Officer
 │   ├── llm.py                # LLM factory (Gemini / OpenAI)
@@ -285,7 +333,8 @@ alpha-agent/
 │   ├── test_security.py      # 7-point Zero-Trust security & AST attack vector suite
 │   ├── test_agent.py         # 5-point core verification suite
 │   ├── test_rag.py           # 4-point RAG & vectorstore test suite
-│   └── test_mcp.py           # 4-point MCP protocol verification suite
+│   ├── test_mcp.py           # 4-point MCP protocol verification suite
+│   └── test_observability_and_persistence.py # 5-point OTel & SQLite checkpoint suite
 ├── main.py                   # Rich terminal CLI with citations & scorecard tables
 ├── requirements.txt          # Production dependencies
 └── README.md                 # Project documentation

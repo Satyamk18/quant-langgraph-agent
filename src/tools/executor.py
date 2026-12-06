@@ -15,6 +15,7 @@ import time
 from typing import Dict, Any, Optional
 
 from src.tools.security import validate_code_safety
+from src.observability import trace_span
 
 # Cache for Docker daemon availability check (to avoid repeated subprocess overhead)
 _DOCKER_STATUS_CACHE: Dict[str, Any] = {"available": None, "last_checked": 0.0}
@@ -82,10 +83,33 @@ def execute_backtest_code(
     Returns structured execution results and parsed JSON financial metrics.
     Cost: 0 LLM tokens.
     """
+    with trace_span(
+        "sandbox.execute_backtest_code",
+        {"sandbox.prefer_docker": prefer_docker, "sandbox.timeout_seconds": timeout_seconds},
+    ) as root_span:
+        res = _execute_backtest_code_impl(
+            code=code,
+            output_dir=output_dir,
+            timeout_seconds=timeout_seconds,
+            prefer_docker=prefer_docker,
+        )
+        root_span.set_attribute("sandbox.success", bool(res.get("success")))
+        root_span.set_attribute("sandbox.execution_mode", str(res.get("execution_mode")))
+        return res
+
+
+def _execute_backtest_code_impl(
+    code: str,
+    output_dir: str = "outputs",
+    timeout_seconds: int = 45,
+    prefer_docker: bool = True,
+) -> Dict[str, Any]:
     # -------------------------------------------------------------
     # Layer 1: Static AST Security Analysis
     # -------------------------------------------------------------
-    safety = validate_code_safety(code)
+    with trace_span("sandbox.ast_security_check") as ast_span:
+        safety = validate_code_safety(code)
+        ast_span.set_attribute("sandbox.ast_is_safe", bool(safety["is_safe"]))
     if not safety["is_safe"]:
         return {
             "success": False,

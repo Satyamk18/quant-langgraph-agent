@@ -1,11 +1,19 @@
 import re
 import json
-from typing import Dict, Any, Literal, Optional, List
+import uuid
+from typing import Dict, Any, Literal, Optional, List, Tuple
 from langgraph.graph import StateGraph, END, START
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 
 from src.state import AgentState, RiskReview, SpecialistFindings
 from src.llm import get_llm
+from src.checkpoint import get_checkpointer
+from src.observability import (
+    AlphaObservabilityCallbackHandler,
+    get_logger,
+)
 from src.prompts import (
     INTENT_SYSTEM_PROMPT,
     CODE_GEN_SYSTEM_PROMPT,
@@ -20,6 +28,8 @@ from src.prompts import (
 from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
 from src.rag.vectorstore import query_filings
+
+_logger = get_logger("graph")
 
 def extract_text_content(content: Any) -> str:
     """Extracts raw text string from LLM response (handles both string and list format)."""
@@ -53,7 +63,9 @@ def parse_percentage_or_float(val: Any) -> Optional[float]:
 
 # ==================== NODE DEFINITIONS ====================
 
-def classify_intent_node(state: AgentState) -> Dict[str, Any]:
+def classify_intent_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
     """
     Chief Investment Officer (Supervisor) triage:
     Classifies user query intent into backtest, financial_health, filing_qa, or committee.
@@ -63,7 +75,7 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         SystemMessage(content=INTENT_SYSTEM_PROMPT),
         HumanMessage(content=f"User Query: {state['query']}")
     ]
-    response = llm.invoke(messages)
+    response = llm.invoke(messages, config=config)
     content = extract_text_content(response.content)
     
     intent = "backtest"
@@ -85,6 +97,11 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         intent = "filing_qa"
     elif any(w in q for w in ["balance sheet", "health", "debt to equity", "solvency", "pe ratio", "ratios", "altman"]):
         intent = "financial_health"
+
+    _logger.info(
+        "Classified query intent",
+        extra={"node": "classify_intent", "intent": intent, "ticker": ticker},
+    )
         
     return {
         "intent": intent,
@@ -105,7 +122,9 @@ def route_intent_edge(state: AgentState) -> Literal["financial_health", "generat
 
 # ----------------- SPECIALIST: SEC 10-K FORENSIC AUDITOR -----------------
 
-def filing_rag_node(state: AgentState) -> Dict[str, Any]:
+def filing_rag_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
     """
     SEC 10-K Forensic Auditor:
     Retrieves qualitative 10-K disclosures from ChromaDB vector store
@@ -113,6 +132,10 @@ def filing_rag_node(state: AgentState) -> Dict[str, Any]:
     """
     ticker = state.get("ticker", "SPY")
     sources = query_filings(query=state["query"], ticker=ticker, top_k=4)
+    _logger.info(
+        f"Retrieved {len(sources)} SEC filing chunks",
+        extra={"node": "filing_rag", "ticker": ticker},
+    )
     
     if not sources:
         report = f"No relevant filing disclosures found in vector database for {ticker}."
@@ -131,7 +154,7 @@ def filing_rag_node(state: AgentState) -> Dict[str, Any]:
     response = llm.invoke([
         SystemMessage(content=system_prompt),
         HumanMessage(content=f"User Question: {state['query']}")
-    ])
+    ], config=config)
     report_text = extract_text_content(response.content)
     
     return {
@@ -141,7 +164,9 @@ def filing_rag_node(state: AgentState) -> Dict[str, Any]:
 
 # ----------------- SPECIALIST: FUNDAMENTAL SOLVENCY AUDITOR -----------------
 
-def financial_health_node(state: AgentState) -> Dict[str, Any]:
+def financial_health_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
     """
     Fundamental Solvency Auditor:
     Fetches balance sheet & ratio metrics deterministically via yfinance,
@@ -149,6 +174,10 @@ def financial_health_node(state: AgentState) -> Dict[str, Any]:
     """
     ticker = state.get("ticker", "SPY")
     metrics_data = fetch_financial_metrics(ticker)
+    _logger.info(
+        "Fetched fundamental solvency metrics",
+        extra={"node": "financial_health", "ticker": ticker},
+    )
     
     llm = get_llm(temperature=0.2)
     prompt = (
@@ -164,7 +193,7 @@ def financial_health_node(state: AgentState) -> Dict[str, Any]:
         SystemMessage(content=HEALTH_SYNTHESIS_PROMPT),
         HumanMessage(content=prompt)
     ]
-    response = llm.invoke(messages)
+    response = llm.invoke(messages, config=config)
     report_text = extract_text_content(response.content)
     
     return {
@@ -174,7 +203,9 @@ def financial_health_node(state: AgentState) -> Dict[str, Any]:
 
 # ----------------- SPECIALIST: QUANT RESEARCHER & SANDBOX -----------------
 
-def generate_code_node(state: AgentState) -> Dict[str, Any]:
+def generate_code_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
     """Quant Researcher: Generates Python backtesting script using the LLM."""
     llm = get_llm(temperature=0.1)
     prompt = (
@@ -186,9 +217,13 @@ def generate_code_node(state: AgentState) -> Dict[str, Any]:
         SystemMessage(content=CODE_GEN_SYSTEM_PROMPT),
         HumanMessage(content=prompt)
     ]
-    response = llm.invoke(messages)
+    response = llm.invoke(messages, config=config)
     code_text = extract_text_content(response.content)
     cleaned_code = clean_python_code(code_text)
+    _logger.info(
+        "Generated quantitative backtest code",
+        extra={"node": "generate_code", "ticker": state.get("ticker")},
+    )
     
     return {
         "code": cleaned_code
@@ -198,6 +233,10 @@ def execute_code_node(state: AgentState) -> Dict[str, Any]:
     """Executes the generated Python backtest code in the Zero-Trust Sandbox."""
     code = state["code"]
     res = execute_backtest_code(code)
+    _logger.info(
+        f"Sandbox execution completed (success={res['success']}, mode={res.get('execution_mode')})",
+        extra={"node": "execute_code", "ticker": state.get("ticker")},
+    )
     
     if res["success"]:
         return {
@@ -227,7 +266,9 @@ def should_retry_edge(state: AgentState) -> Literal["fix_code", "adversarial_ris
         return "synthesize_report"
     return "adversarial_risk_officer"
 
-def fix_code_node(state: AgentState) -> Dict[str, Any]:
+def fix_code_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
     """
     Inner Self-Healing Node: Passes traceback & failed code to LLM to fix syntax/runtime bugs.
     """
@@ -241,11 +282,15 @@ def fix_code_node(state: AgentState) -> Dict[str, Any]:
         SystemMessage(content=CODE_FIX_SYSTEM_PROMPT),
         HumanMessage(content=prompt)
     ]
-    response = llm.invoke(messages)
+    response = llm.invoke(messages, config=config)
     code_text = extract_text_content(response.content)
     cleaned_code = clean_python_code(code_text)
     
     new_retry_count = state.get("retry_count", 0) + 1
+    _logger.info(
+        f"Self-healing code fix #{new_retry_count}",
+        extra={"node": "fix_code", "ticker": state.get("ticker")},
+    )
     return {
         "code": cleaned_code,
         "retry_count": new_retry_count
@@ -324,6 +369,11 @@ def adversarial_risk_officer_node(state: AgentState) -> Dict[str, Any]:
     # Increment risk review count if veto occurred
     new_risk_count = current_risk_count + (1 if status != "APPROVED" else 0)
 
+    _logger.info(
+        f"Adversarial risk audit verdict: {status} (risk_score={risk_score})",
+        extra={"node": "adversarial_risk_officer", "ticker": ticker},
+    )
+
     return {
         "risk_review": risk_review,
         "risk_review_count": new_risk_count
@@ -341,7 +391,9 @@ def should_rehedge_edge(state: AgentState) -> Literal["rehedge_code", "synthesiz
             return "rehedge_code"
     return "synthesize_report"
 
-def rehedge_code_node(state: AgentState) -> Dict[str, Any]:
+def rehedge_code_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
     """
     Quant Re-Hedging Node:
     Instructs the Quant to rewrite the trading strategy adhering strictly to the
@@ -363,9 +415,14 @@ def rehedge_code_node(state: AgentState) -> Dict[str, Any]:
         SystemMessage(content=QUANT_REHEDGE_PROMPT),
         HumanMessage(content=prompt)
     ]
-    response = llm.invoke(messages)
+    response = llm.invoke(messages, config=config)
     code_text = extract_text_content(response.content)
     cleaned_code = clean_python_code(code_text)
+
+    _logger.info(
+        "Generated re-hedged strategy code",
+        extra={"node": "rehedge_code", "ticker": state.get("ticker")},
+    )
     
     return {
         "code": cleaned_code
@@ -373,7 +430,9 @@ def rehedge_code_node(state: AgentState) -> Dict[str, Any]:
 
 # ----------------- COMMITTEE SYNTHESIS: MEMORANDUM -----------------
 
-def synthesize_report_node(state: AgentState) -> Dict[str, Any]:
+def synthesize_report_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
     """
     Chief Investment Officer Synthesis:
     Synthesizes specialist findings and Risk Officer verdict into an
@@ -413,7 +472,7 @@ def synthesize_report_node(state: AgentState) -> Dict[str, Any]:
             SystemMessage(content=COMMITTEE_SYNTHESIS_PROMPT),
             HumanMessage(content=prompt)
         ]
-        response = llm.invoke(messages)
+        response = llm.invoke(messages, config=config)
         report_text = extract_text_content(response.content)
         
         # Prepend explicit visual compliance scorecard
@@ -439,22 +498,58 @@ def synthesize_report_node(state: AgentState) -> Dict[str, Any]:
         SystemMessage(content=STRATEGY_SYNTHESIS_PROMPT),
         HumanMessage(content=prompt)
     ]
-    response = llm.invoke(messages)
+    response = llm.invoke(messages, config=config)
     report_text = extract_text_content(response.content)
     
     return {
         "final_report": report_text
     }
 
-# ==================== GRAPH BUILDER ====================
+# ==================== RUN CONFIG & GRAPH BUILDER ====================
 
-def build_alpha_graph():
+def build_run_config(
+    thread_id: Optional[str] = None,
+    run_name: str = "alpha_agent_run",
+    metadata: Optional[Dict[str, Any]] = None,
+    tags: Optional[List[str]] = None,
+    callback_handler: Optional[AlphaObservabilityCallbackHandler] = None,
+) -> Tuple[RunnableConfig, AlphaObservabilityCallbackHandler]:
+    """
+    Constructs a LangGraph RunnableConfig carrying:
+    - `configurable.thread_id` for SQLite checkpoint persistence & resumption
+    - `callbacks` with AlphaObservabilityCallbackHandler (OTel + token/latency metrics)
+    - `tags` and `metadata` propagated automatically to LangSmith & OTel spans
+    """
+    resolved_thread_id = thread_id or f"alpha-{uuid.uuid4().hex[:8]}"
+    handler = callback_handler or AlphaObservabilityCallbackHandler(
+        thread_id=resolved_thread_id,
+        base_attributes={"alpha_agent.run_name": run_name},
+    )
+    config: RunnableConfig = {
+        "configurable": {"thread_id": resolved_thread_id},
+        "callbacks": [handler],
+        "run_name": run_name,
+        "tags": tags or ["alpha-agent", "langgraph"],
+        "metadata": {
+            "thread_id": resolved_thread_id,
+            "app": "alpha-agent",
+            **(metadata or {}),
+        },
+    }
+    return config, handler
+
+
+def build_alpha_graph(
+    checkpointer: Optional[BaseCheckpointSaver[Any]] = None,
+    enable_checkpointing: bool = True,
+):
     """
     Compiles and returns the LangGraph Hierarchical Multi-Agent workflow:
     - 3-Way Intent Routing (Backtest, Solvency, 10-K RAG)
     - Inner Self-Healing Loop (Execute <-> Fix Code)
     - Outer Adversarial Risk Loop (Risk Officer <-> Re-Hedge <-> Execute)
     - Executive Committee Memorandum Synthesis
+    - Persistent Checkpoint Saver (WAL SQLite by default)
     """
     workflow = StateGraph(AgentState)
     
@@ -521,5 +616,10 @@ def build_alpha_graph():
     
     # Report synthesis terminates the workflow
     workflow.add_edge("synthesize_report", END)
-    
-    return workflow.compile()
+
+    resolved_checkpointer = (
+        checkpointer
+        if checkpointer is not None
+        else (get_checkpointer() if enable_checkpointing else None)
+    )
+    return workflow.compile(checkpointer=resolved_checkpointer)

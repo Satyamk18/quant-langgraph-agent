@@ -13,13 +13,15 @@ import sys
 import time
 import json
 import re
+import uuid
 import numpy as np
 from typing import List, Dict, Any, Optional
 
 # Ensure root in path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from src.graph import build_alpha_graph
+from src.graph import build_alpha_graph, build_run_config
+from src.observability import flush_traces
 
 def parse_retry_delay(err_msg: str, default: float = 6.0) -> float:
     """Parses recommended retry delay from API error messages."""
@@ -60,16 +62,24 @@ def evaluate_scenario(scenario: Dict[str, Any], graph=None, max_api_retries: int
         
         final_state = dict(initial_state)
         had_error_initially = False
+        run_config, obs_handler = build_run_config(
+            thread_id=f"eval-{scenario['id']}-{uuid.uuid4().hex[:6]}",
+            run_name=f"eval:{scenario['id']}",
+            metadata={"scenario_id": scenario["id"], "category": scenario["category"]},
+            tags=["alpha-agent", "evals", scenario["category"]],
+        )
         
         try:
-            for event in graph.stream(initial_state):
+            for event in graph.stream(initial_state, config=run_config):
                 for node_name, state_update in event.items():
                     if node_name == "execute_code":
                         if state_update.get("error_log"):
                             had_error_initially = True
                     final_state.update(state_update)
                     
+            flush_traces()
             latency = round(time.perf_counter() - start_time, 2)
+            obs_summary = obs_handler.get_summary()
             
             # Determine Success Criteria
             category = scenario["category"]
@@ -117,6 +127,9 @@ def evaluate_scenario(scenario: Dict[str, Any], graph=None, max_api_retries: int
                 "intent_correct": intent_correct,
                 "ticker_correct": ticker_correct,
                 "latency_seconds": latency,
+                "trace_id": obs_summary.get("trace_id"),
+                "llm_calls": obs_summary.get("llm_calls", 0),
+                "total_tokens": obs_summary.get("total_tokens", 0),
                 "error_log": final_state.get("error_log"),
                 "status": "PASS" if pass_at_3 else "FAIL"
             }

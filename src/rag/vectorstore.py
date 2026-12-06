@@ -6,6 +6,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 
 from src.rag.embeddings import get_embeddings
+from src.observability import trace_span
 
 COLLECTION_NAME = "sec_filings"
 DEFAULT_DB_DIR = os.path.join("data", "chroma_db")
@@ -77,34 +78,39 @@ def query_filings(query: str, ticker: Optional[str] = None, top_k: int = 4) -> L
     Performs similarity search in ChromaDB.
     Filters by ticker if provided, extracts source citations.
     """
-    vectorstore = get_chroma_store()
-    
-    # Check if collection is empty; if so, auto-ingest
-    count = vectorstore._collection.count()
-    if count == 0:
-        ingest_filings()
+    with trace_span(
+        "rag.query_filings",
+        {"alpha_agent.ticker": ticker or "ALL", "rag.top_k": top_k},
+    ) as span:
+        vectorstore = get_chroma_store()
         
-    filter_dict = None
-    if ticker and ticker not in ["SPY", "UNKNOWN"]:
-        filter_dict = {"ticker": ticker.upper()}
-        
-    try:
-        if filter_dict:
-            results = vectorstore.similarity_search_with_relevance_scores(query, k=top_k, filter=filter_dict)
-        else:
-            results = vectorstore.similarity_search_with_relevance_scores(query, k=top_k)
-    except Exception:
-        # Fallback if filter or score isn't supported by backend
-        docs = vectorstore.similarity_search(query, k=top_k)
-        results = [(doc, 0.85) for doc in docs]
-        
-    sources = []
-    for doc, score in results:
-        sources.append({
-            "content": doc.page_content,
-            "source": doc.metadata.get("source", "10-K Filing"),
-            "ticker": doc.metadata.get("ticker", "UNKNOWN"),
-            "score": round(float(score), 3) if score else 0.8
-        })
-        
-    return sources
+        # Check if collection is empty; if so, auto-ingest
+        count = vectorstore._collection.count()
+        if count == 0:
+            ingest_filings()
+            
+        filter_dict = None
+        if ticker and ticker not in ["SPY", "UNKNOWN"]:
+            filter_dict = {"ticker": ticker.upper()}
+            
+        try:
+            if filter_dict:
+                results = vectorstore.similarity_search_with_relevance_scores(query, k=top_k, filter=filter_dict)
+            else:
+                results = vectorstore.similarity_search_with_relevance_scores(query, k=top_k)
+        except Exception:
+            # Fallback if filter or score isn't supported by backend
+            docs = vectorstore.similarity_search(query, k=top_k)
+            results = [(doc, 0.85) for doc in docs]
+            
+        sources = []
+        for doc, score in results:
+            sources.append({
+                "content": doc.page_content,
+                "source": doc.metadata.get("source", "10-K Filing"),
+                "ticker": doc.metadata.get("ticker", "UNKNOWN"),
+                "score": round(float(score), 3) if score else 0.8
+            })
+
+        span.set_attribute("rag.results_count", len(sources))
+        return sources

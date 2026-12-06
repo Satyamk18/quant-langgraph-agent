@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
 from src.rag.vectorstore import query_filings
+from src.observability import flush_traces, trace_span
 
 # Initialize MCP Server
 server = MCPServer(
@@ -36,10 +37,13 @@ def get_financial_metrics(ticker: str) -> str:
         JSON string containing valuation, margins, solvency/liquidity, and Altman Z-score.
     """
     try:
-        data = fetch_financial_metrics(ticker)
-        return json.dumps(data, indent=2)
+        with trace_span("mcp.get_financial_metrics", {"alpha_agent.ticker": ticker}):
+            data = fetch_financial_metrics(ticker)
+            return json.dumps(data, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Failed to fetch financial metrics for {ticker}: {str(e)}"})
+    finally:
+        flush_traces()
 
 @server.tool(
     name="search_sec_filings",
@@ -54,12 +58,15 @@ def search_sec_filings(query: str, ticker: Optional[str] = None) -> str:
         JSON string containing the top relevant excerpts, source filenames, and similarity scores.
     """
     try:
-        results = query_filings(query=query, ticker=ticker, top_k=4)
-        if not results:
-            return json.dumps({"message": f"No filing excerpts found for query: '{query}' with ticker: {ticker}"})
-        return json.dumps({"query": query, "ticker": ticker, "sources": results}, indent=2)
+        with trace_span("mcp.search_sec_filings", {"alpha_agent.ticker": ticker or "ALL"}):
+            results = query_filings(query=query, ticker=ticker, top_k=4)
+            if not results:
+                return json.dumps({"message": f"No filing excerpts found for query: '{query}' with ticker: {ticker}"})
+            return json.dumps({"query": query, "ticker": ticker, "sources": results}, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Failed to search SEC filings: {str(e)}"})
+    finally:
+        flush_traces()
 
 @server.tool(
     name="run_backtest_sandbox",
@@ -73,10 +80,13 @@ def run_backtest_sandbox(code: str) -> str:
         JSON string with execution status, parsed metrics, error logs (if any), and chart path.
     """
     try:
-        res = execute_backtest_code(code)
-        return json.dumps(res, indent=2)
+        with trace_span("mcp.run_backtest_sandbox", {"code.length": len(code or "")}):
+            res = execute_backtest_code(code)
+            return json.dumps(res, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Sandbox execution runner error: {str(e)}"})
+    finally:
+        flush_traces()
 
 def main():
     """Runs the MCP server via standard I/O transport."""

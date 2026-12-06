@@ -9,9 +9,18 @@ services:
       - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - MODEL_NAME=${MODEL_NAME:-gemini-3.5-flash}
+      - ALPHA_CHECKPOINT_BACKEND=${ALPHA_CHECKPOINT_BACKEND:-sqlite}
+      - ALPHA_CHECKPOINT_DB=/app/data/checkpoints.sqlite
+      - OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-alpha-agent}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      - OTEL_EXPORTER_OTLP_HEADERS=${OTEL_EXPORTER_OTLP_HEADERS:-}
+      - LANGSMITH_TRACING=${LANGSMITH_TRACING:-false}
+      - LANGSMITH_API_KEY=${LANGSMITH_API_KEY:-}
+      - LANGSMITH_PROJECT=${LANGSMITH_PROJECT:-alpha-agent}
     volumes:
       - ./outputs:/app/outputs
       - chroma_data:/app/data/chroma_db
+      - checkpoint_data:/app/data
     stdin_open: true
     tty: true
 
@@ -26,9 +35,13 @@ services:
       - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - MODEL_NAME=${MODEL_NAME:-gemini-3.5-flash}
+      - OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-alpha-agent-mcp}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      - OTEL_EXPORTER_OTLP_HEADERS=${OTEL_EXPORTER_OTLP_HEADERS:-}
     volumes:
       - ./outputs:/app/outputs
       - chroma_data:/app/data/chroma_db
+      - checkpoint_data:/app/data
     restart: unless-stopped
 
   # Hardened backtest execution sandbox image builder
@@ -43,4 +56,6 @@ services:
 
 volumes:
   chroma_data:
+    driver: local
+  checkpoint_data:
     driver: local

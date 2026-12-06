@@ -1,5 +1,6 @@
 ﻿import yfinance as yf
 from typing import Dict, Any
+from src.observability import trace_span
 
 def fetch_financial_metrics(ticker_symbol: str) -> Dict[str, Any]:
     """
@@ -8,6 +9,15 @@ def fetch_financial_metrics(ticker_symbol: str) -> Dict[str, Any]:
     Cost: 0 LLM tokens.
     """
     symbol = ticker_symbol.upper().strip()
+    with trace_span("yfinance.fetch_financial_metrics", {"alpha_agent.ticker": symbol}) as span:
+        res = _fetch_financial_metrics_impl(symbol)
+        z_info = res.get("altman_z_score") or {}
+        span.set_attribute("finance.altman_z_score", str(z_info.get("score")))
+        span.set_attribute("finance.altman_status", str(z_info.get("status")))
+        return res
+
+
+def _fetch_financial_metrics_impl(symbol: str) -> Dict[str, Any]:
     ticker = yf.Ticker(symbol)
     
     info = ticker.info or {}
