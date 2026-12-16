@@ -22,6 +22,7 @@ data/alpha_agent.log
 
 # Execution Scratch & Temporary Scripts
 outputs/temp_backtest.py
+outputs/*/
 
 # IDE Files
 .vscode/

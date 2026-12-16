@@ -12,6 +12,8 @@ Validates the Zero-Trust Defense-in-Depth layer against adversarial payloads:
 
 import os
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 # Ensure root in path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -99,6 +101,42 @@ def test_executor_sandbox_integration():
     assert "SecurityViolation" in exec_result["error"], "Failed: Expected SecurityViolation error message."
     print("  -> Passed! Executor safely rejected malicious code before file creation or process execution.")
 
+def test_concurrent_execution_isolation():
+    print("[TEST 8/8] Testing concurrent per-run directory isolation...")
+    template = """
+import json
+import time
+import matplotlib.pyplot as plt
+
+time.sleep(0.15)
+plt.figure(figsize=(4, 2))
+plt.plot([1, 2, 3], [10, 12, 15])
+plt.savefig("outputs/equity_curve.png")
+plt.close()
+
+print("===METRICS_JSON_START===")
+print(json.dumps({{"ticker": "{ticker}", "sharpe_ratio": 1.35}}))
+print("===METRICS_JSON_END===")
+"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(execute_backtest_code, template.format(ticker="NVDA"), output_dir=tmpdir, prefer_docker=False)
+            f2 = pool.submit(execute_backtest_code, template.format(ticker="AAPL"), output_dir=tmpdir, prefer_docker=False)
+            res1 = f1.result()
+            res2 = f2.result()
+
+        assert res1["success"] is True, f"Run 1 failed: {res1.get('error')}"
+        assert res2["success"] is True, f"Run 2 failed: {res2.get('error')}"
+        assert res1["run_id"] != res2["run_id"], "Concurrent runs must receive unique run IDs"
+        assert res1["run_dir"] != res2["run_dir"], "Concurrent runs must use separate run directories"
+        assert res1["metrics"]["ticker"] == "NVDA"
+        assert res2["metrics"]["ticker"] == "AAPL"
+        assert res1["chart_path"] != res2["chart_path"]
+        assert os.path.exists(res1["chart_path"])
+        assert os.path.exists(res2["chart_path"])
+    print("  -> Passed! Concurrent executions isolated with zero script/chart collisions.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("RUNNING ALPHA-AGENT ZERO-TRUST SECURITY TEST SUITE")
@@ -110,6 +148,7 @@ if __name__ == "__main__":
     test_dunder_escape_blocked()
     test_legitimate_code_allowed()
     test_executor_sandbox_integration()
+    test_concurrent_execution_isolation()
     print("\n==================================================")
-    print("ALL 7 ZERO-TRUST SECURITY TESTS PASSED (7/7)!")
+    print("ALL 8 ZERO-TRUST SECURITY TESTS PASSED (8/8)!")
     print("==================================================")

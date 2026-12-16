@@ -11,7 +11,9 @@ import sys
 import subprocess
 import json
 import re
+import shutil
 import time
+import uuid
 from typing import Dict, Any, Optional
 
 from src.tools.security import validate_code_safety
@@ -71,27 +73,35 @@ def execute_backtest_code(
     code: str,
     output_dir: str = "outputs",
     timeout_seconds: int = 45,
-    prefer_docker: bool = True
+    prefer_docker: bool = True,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes a generated backtest Python script with Zero-Trust security guarantees.
     
     1. Static AST Security Analysis: Rejects unsafe scripts before runtime.
-    2. Containerized Isolation: Runs inside ephemeral Docker container if available.
-    3. Fallback: Runs in isolated subprocess with timeout protection.
+    2. Per-Run Ephemeral Directory Isolation: Scopes script & artifacts to `outputs/<run_id>/`.
+    3. Containerized Isolation: Runs inside ephemeral Docker container if available.
+    4. Fallback: Runs in isolated subprocess with timeout protection.
     
     Returns structured execution results and parsed JSON financial metrics.
     Cost: 0 LLM tokens.
     """
+    resolved_run_id = re.sub(r"[^A-Za-z0-9_-]", "", run_id or "") or uuid.uuid4().hex[:12]
     with trace_span(
         "sandbox.execute_backtest_code",
-        {"sandbox.prefer_docker": prefer_docker, "sandbox.timeout_seconds": timeout_seconds},
+        {
+            "sandbox.run_id": resolved_run_id,
+            "sandbox.prefer_docker": prefer_docker,
+            "sandbox.timeout_seconds": timeout_seconds,
+        },
     ) as root_span:
         res = _execute_backtest_code_impl(
             code=code,
             output_dir=output_dir,
             timeout_seconds=timeout_seconds,
             prefer_docker=prefer_docker,
+            run_id=resolved_run_id,
         )
         root_span.set_attribute("sandbox.success", bool(res.get("success")))
         root_span.set_attribute("sandbox.execution_mode", str(res.get("execution_mode")))
@@ -103,7 +113,10 @@ def _execute_backtest_code_impl(
     output_dir: str = "outputs",
     timeout_seconds: int = 45,
     prefer_docker: bool = True,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
+    resolved_run_id = run_id or uuid.uuid4().hex[:12]
+
     # -------------------------------------------------------------
     # Layer 1: Static AST Security Analysis
     # -------------------------------------------------------------
@@ -118,12 +131,16 @@ def _execute_backtest_code_impl(
             "stderr": safety["error_message"],
             "metrics": None,
             "chart_path": None,
-            "execution_mode": "ast_rejected"
+            "execution_mode": "ast_rejected",
+            "run_id": resolved_run_id,
+            "run_dir": None,
         }
 
-    os.makedirs(output_dir, exist_ok=True)
     abs_output_dir = os.path.abspath(output_dir)
-    script_path = os.path.join(abs_output_dir, "temp_backtest.py")
+    run_dir = os.path.join(abs_output_dir, resolved_run_id)
+    rel_run_dir = os.path.join(output_dir, resolved_run_id)
+    os.makedirs(run_dir, exist_ok=True)
+    script_path = os.path.join(run_dir, "backtest.py")
 
     with open(script_path, "w", encoding="utf-8") as f:
         f.write(code)
@@ -145,7 +162,7 @@ def _execute_backtest_code_impl(
 
     if use_docker:
         try:
-            # Mount host outputs directory into /sandbox/outputs
+            # Mount per-run isolated directory into /sandbox/outputs
             docker_network = os.getenv("DOCKER_SANDBOX_NETWORK", "bridge")
             docker_cmd = [
                 "docker", "run", "--rm",
@@ -153,9 +170,9 @@ def _execute_backtest_code_impl(
                 "--memory", "512m",
                 "--cpus", "1.0",
                 "--cap-drop", "ALL",
-                "-v", f"{abs_output_dir}:/sandbox/outputs:rw",
+                "-v", f"{run_dir}:/sandbox/outputs:rw",
                 "alpha-agent-sandbox:latest",
-                "/sandbox/outputs/temp_backtest.py"
+                "/sandbox/outputs/backtest.py"
             ]
             process = subprocess.run(
                 docker_cmd,
@@ -175,9 +192,11 @@ def _execute_backtest_code_impl(
                 "stderr": "TimeoutExpired",
                 "metrics": None,
                 "chart_path": None,
-                "execution_mode": "docker_sandbox"
+                "execution_mode": "docker_sandbox",
+                "run_id": resolved_run_id,
+                "run_dir": rel_run_dir,
             }
-        except Exception as e:
+        except Exception:
             # If Docker invocation encountered an unexpected runtime failure, gracefully fall back
             use_docker = False
 
@@ -186,13 +205,16 @@ def _execute_backtest_code_impl(
     # -------------------------------------------------------------
     if not use_docker:
         execution_mode = "subprocess_fallback"
+        # Ensure `outputs/equity_curve.png` inside cwd=run_dir writes into this run's isolated dir
+        nested_outputs_dir = os.path.join(run_dir, "outputs")
+        os.makedirs(nested_outputs_dir, exist_ok=True)
         try:
             process = subprocess.run(
                 [sys.executable, script_path],
                 capture_output=True,
                 text=True,
                 timeout=timeout_seconds,
-                cwd=os.getcwd()
+                cwd=run_dir
             )
             stdout = process.stdout
             stderr = process.stderr
@@ -205,7 +227,9 @@ def _execute_backtest_code_impl(
                 "stderr": "TimeoutExpired",
                 "metrics": None,
                 "chart_path": None,
-                "execution_mode": "subprocess_fallback"
+                "execution_mode": "subprocess_fallback",
+                "run_id": resolved_run_id,
+                "run_dir": rel_run_dir,
             }
         except Exception as e:
             return {
@@ -215,7 +239,9 @@ def _execute_backtest_code_impl(
                 "stderr": str(e),
                 "metrics": None,
                 "chart_path": None,
-                "execution_mode": "subprocess_fallback"
+                "execution_mode": "subprocess_fallback",
+                "run_id": resolved_run_id,
+                "run_dir": rel_run_dir,
             }
 
     # -------------------------------------------------------------
@@ -229,7 +255,9 @@ def _execute_backtest_code_impl(
             "stderr": stderr,
             "metrics": None,
             "chart_path": None,
-            "execution_mode": execution_mode
+            "execution_mode": execution_mode,
+            "run_id": resolved_run_id,
+            "run_dir": rel_run_dir,
         }
 
     # Parse metrics printed by the script
@@ -243,8 +271,15 @@ def _execute_backtest_code_impl(
     else:
         metrics = {"raw_output": stdout}
 
-    chart_path = os.path.join(output_dir, "equity_curve.png")
-    if not os.path.exists(chart_path):
+    canonical_chart = os.path.join(run_dir, "equity_curve.png")
+    nested_chart = os.path.join(run_dir, "outputs", "equity_curve.png")
+    if not os.path.exists(canonical_chart) and os.path.exists(nested_chart):
+        shutil.move(nested_chart, canonical_chart)
+    if os.path.isdir(os.path.join(run_dir, "outputs")) and not os.listdir(os.path.join(run_dir, "outputs")):
+        os.rmdir(os.path.join(run_dir, "outputs"))
+
+    chart_path: Optional[str] = os.path.join(rel_run_dir, "equity_curve.png")
+    if not os.path.exists(canonical_chart):
         chart_path = None
 
     return {
@@ -254,5 +289,7 @@ def _execute_backtest_code_impl(
         "stderr": stderr,
         "metrics": metrics,
         "chart_path": chart_path,
-        "execution_mode": execution_mode
+        "execution_mode": execution_mode,
+        "run_id": resolved_run_id,
+        "run_dir": rel_run_dir,
     }
