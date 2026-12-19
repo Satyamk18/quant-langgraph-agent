@@ -69,12 +69,26 @@ def is_sandbox_image_ready(image_name: str = "alpha-agent-sandbox:latest") -> bo
         return False
 
 
+def is_docker_required(require_docker: Optional[bool] = None) -> bool:
+    """
+    Determines whether fail-closed Docker enforcement is active.
+    Enabled explicitly via `require_docker=True`, `ALPHA_REQUIRE_DOCKER_SANDBOX=1/true`,
+    or `ALPHA_ENV=production/prod`.
+    """
+    if require_docker is not None:
+        return bool(require_docker)
+    if os.getenv("ALPHA_REQUIRE_DOCKER_SANDBOX", "0").strip().lower() in ("1", "true", "yes"):
+        return True
+    return os.getenv("ALPHA_ENV", "").strip().lower() in ("production", "prod")
+
+
 def execute_backtest_code(
     code: str,
     output_dir: str = "outputs",
     timeout_seconds: int = 45,
     prefer_docker: bool = True,
     run_id: Optional[str] = None,
+    require_docker: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Executes a generated backtest Python script with Zero-Trust security guarantees.
@@ -82,17 +96,20 @@ def execute_backtest_code(
     1. Static AST Security Analysis: Rejects unsafe scripts before runtime.
     2. Per-Run Ephemeral Directory Isolation: Scopes script & artifacts to `outputs/<run_id>/`.
     3. Containerized Isolation: Runs inside ephemeral Docker container if available.
-    4. Fallback: Runs in isolated subprocess with timeout protection.
+    4. Fail-Closed or Fallback: Fails closed if `require_docker` / production mode is active;
+       otherwise falls back to a controlled local subprocess in development.
     
     Returns structured execution results and parsed JSON financial metrics.
     Cost: 0 LLM tokens.
     """
     resolved_run_id = re.sub(r"[^A-Za-z0-9_-]", "", run_id or "") or uuid.uuid4().hex[:12]
+    docker_required = is_docker_required(require_docker)
     with trace_span(
         "sandbox.execute_backtest_code",
         {
             "sandbox.run_id": resolved_run_id,
             "sandbox.prefer_docker": prefer_docker,
+            "sandbox.require_docker": docker_required,
             "sandbox.timeout_seconds": timeout_seconds,
         },
     ) as root_span:
@@ -102,6 +119,7 @@ def execute_backtest_code(
             timeout_seconds=timeout_seconds,
             prefer_docker=prefer_docker,
             run_id=resolved_run_id,
+            docker_required=docker_required,
         )
         root_span.set_attribute("sandbox.success", bool(res.get("success")))
         root_span.set_attribute("sandbox.execution_mode", str(res.get("execution_mode")))
@@ -114,6 +132,7 @@ def _execute_backtest_code_impl(
     timeout_seconds: int = 45,
     prefer_docker: bool = True,
     run_id: Optional[str] = None,
+    docker_required: bool = False,
 ) -> Dict[str, Any]:
     resolved_run_id = run_id or uuid.uuid4().hex[:12]
 
@@ -136,6 +155,30 @@ def _execute_backtest_code_impl(
             "run_dir": None,
         }
 
+    use_docker = (
+        prefer_docker
+        and os.getenv("DISABLE_DOCKER_SANDBOX", "0").lower() not in ("1", "true")
+        and is_docker_available()
+        and is_sandbox_image_ready()
+    )
+
+    if docker_required and not use_docker:
+        err = (
+            "ExecutionDeniedError: Production fail-closed policy requires the Docker sandbox "
+            "('alpha-agent-sandbox:latest'), but Docker is unavailable, disabled, or the image is missing."
+        )
+        return {
+            "success": False,
+            "error": err,
+            "stdout": "",
+            "stderr": err,
+            "metrics": None,
+            "chart_path": None,
+            "execution_mode": "docker_required_unavailable",
+            "run_id": resolved_run_id,
+            "run_dir": None,
+        }
+
     abs_output_dir = os.path.abspath(output_dir)
     run_dir = os.path.join(abs_output_dir, resolved_run_id)
     rel_run_dir = os.path.join(output_dir, resolved_run_id)
@@ -153,13 +196,6 @@ def _execute_backtest_code_impl(
     # -------------------------------------------------------------
     # Layer 2: Ephemeral Docker Execution Sandbox
     # -------------------------------------------------------------
-    use_docker = (
-        prefer_docker
-        and os.getenv("DISABLE_DOCKER_SANDBOX", "0").lower() not in ("1", "true")
-        and is_docker_available()
-        and is_sandbox_image_ready()
-    )
-
     if use_docker:
         try:
             # Mount per-run isolated directory into /sandbox/outputs
@@ -196,8 +232,21 @@ def _execute_backtest_code_impl(
                 "run_id": resolved_run_id,
                 "run_dir": rel_run_dir,
             }
-        except Exception:
-            # If Docker invocation encountered an unexpected runtime failure, gracefully fall back
+        except Exception as exc:
+            if docker_required:
+                err = f"ExecutionDeniedError: Docker sandbox failed under fail-closed policy: {exc}"
+                return {
+                    "success": False,
+                    "error": err,
+                    "stdout": "",
+                    "stderr": str(exc),
+                    "metrics": None,
+                    "chart_path": None,
+                    "execution_mode": "docker_required_unavailable",
+                    "run_id": resolved_run_id,
+                    "run_dir": rel_run_dir,
+                }
+            # In dev mode, gracefully fall back to local subprocess
             use_docker = False
 
     # -------------------------------------------------------------

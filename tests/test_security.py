@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 # Ensure root in path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -137,6 +138,43 @@ print("===METRICS_JSON_END===")
     print("  -> Passed! Concurrent executions isolated with zero script/chart collisions.")
 
 
+def test_fail_closed_when_docker_required_and_unavailable():
+    print("[TEST 9/10] Testing fail-closed policy when Docker is unavailable...")
+    safe_code = "print('should not run on host')"
+    with patch.dict(os.environ, {"ALPHA_REQUIRE_DOCKER_SANDBOX": "1", "DISABLE_DOCKER_SANDBOX": "1"}):
+        res = execute_backtest_code(safe_code)
+    assert res["success"] is False
+    assert res["execution_mode"] == "docker_required_unavailable"
+    assert "ExecutionDeniedError" in res["error"]
+
+    with patch.dict(os.environ, {"ALPHA_ENV": "production", "DISABLE_DOCKER_SANDBOX": "1"}):
+        res_prod = execute_backtest_code(safe_code)
+    assert res_prod["success"] is False
+    assert res_prod["execution_mode"] == "docker_required_unavailable"
+    print("  -> Passed! Host subprocess fallback blocked under production fail-closed policy.")
+
+
+def test_fail_closed_blocks_docker_runtime_fallback():
+    print("[TEST 10/10] Testing fail-closed policy when Docker runtime crashes...")
+    import src.tools.executor as exec_mod
+
+    safe_code = "print('should not fall back on docker crash')"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with patch.object(exec_mod, "is_docker_available", return_value=True), \
+             patch.object(exec_mod, "is_sandbox_image_ready", return_value=True), \
+             patch.object(exec_mod.subprocess, "run", side_effect=OSError("Docker daemon crashed")):
+            res = exec_mod.execute_backtest_code(
+                safe_code,
+                output_dir=tmpdir,
+                prefer_docker=True,
+                require_docker=True,
+            )
+    assert res["success"] is False
+    assert res["execution_mode"] == "docker_required_unavailable"
+    assert "ExecutionDeniedError" in res["error"]
+    print("  -> Passed! Docker runtime crash failed closed without falling back to host subprocess.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("RUNNING ALPHA-AGENT ZERO-TRUST SECURITY TEST SUITE")
@@ -149,6 +187,8 @@ if __name__ == "__main__":
     test_legitimate_code_allowed()
     test_executor_sandbox_integration()
     test_concurrent_execution_isolation()
+    test_fail_closed_when_docker_required_and_unavailable()
+    test_fail_closed_blocks_docker_runtime_fallback()
     print("\n==================================================")
-    print("ALL 8 ZERO-TRUST SECURITY TESTS PASSED (8/8)!")
+    print("ALL 10 ZERO-TRUST SECURITY TESTS PASSED (10/10)!")
     print("==================================================")
