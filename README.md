@@ -75,6 +75,7 @@ AlphaAgent features a native **Model Context Protocol (MCP)** server built with 
 1. `get_financial_metrics(ticker)`: Extracts balance sheet, income statement, margins, and computes the Altman Z-Score.
 2. `search_sec_filings(query, ticker)`: Performs semantic vector retrieval across 10-K annual reports in ChromaDB.
 3. `run_backtest_sandbox(code)`: Executes a generated trading strategy in a subprocess sandbox and returns performance statistics.
+4. `analyze_portfolio_risk(tickers, weights, portfolio_value, lookback_years, shocks, corr_rho)`: Runs deterministic 1-day VaR (historical, parametric, Monte Carlo), Expected Shortfall, stress scenarios, correlation-spike analysis, and rolling VaR backtest with Kupiec POF.
 
 ### Run the MCP Server Standalone:
 ```bash
@@ -212,6 +213,53 @@ docker compose run --rm alpha-agent
 # Run the standalone MCP Server microservice
 docker compose up -d mcp-server
 ```
+
+---
+
+## 📉 Portfolio VaR & Stress-Test Risk Engine (`src/risk_engine/`)
+
+AlphaAgent integrates a deterministic, in-process **Portfolio Risk Engine** (zero LLM math, zero sandbox overhead) covering 1-day Value-at-Risk (historical, parametric, Monte Carlo), Expected Shortfall (CVaR), instantaneous stress scenarios, correlation-spike stress, rolling VaR backtesting with Kupiec POF, and a deterministic CRO limit check.
+
+*(Note on `committee` intent: currently `committee` routes to the quant backtest path plus the Risk Officer; a multi-specialist fan-out populating `specialist_findings` is a planned TODO.)*
+
+```mermaid
+flowchart TD
+    Q([Portfolio Risk Query]) --> C[classify_intent]
+    C -->|portfolio_risk| P[parse_portfolio\nLLM + regex fallback]
+    P -->|error| R[synthesize_portfolio_report]
+    P -->|ok| E[portfolio_risk_engine\nin-process, 0 LLM tokens]
+    E -->|error| R
+    E -->|ok| O[portfolio_risk_officer\nCRO limits + model-risk warnings]
+    O --> R
+    R --> END([Grounded Memo + Plots])
+```
+
+### Usage
+```bash
+# Natural language (via LangGraph agent)
+python main.py -q "Compute 1-day 99% VaR for 40% AAPL 35% GOOGL 25% MSFT"
+
+# Direct LLM-free mode (no API key required)
+python main.py --var --tickers AAPL,GOOGL,MSFT --weights 0.4,0.35,0.25 --value 1000000
+
+# Offline cache-only mode
+python main.py --var --offline --tickers AAPL,GOOGL,MSFT --weights 0.4,0.35,0.25
+```
+
+### Environment Variables & Placeholder CRO Limits
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `ALPHA_OFFLINE` | `0` | `1` forces hashed cache-only reads (`data/price_cache/`) |
+| `ALPHA_MAX_VAR95_PCT` | `3.0` | Max 1-day 95% VaR (% of value) before `LIMIT_BREACH` |
+| `ALPHA_MAX_ES99_PCT` | `7.0` | Max 1-day 99% ES (% of value) before `LIMIT_BREACH` |
+| `ALPHA_MAX_STRESS_LOSS_PCT` | `12.0` | Max worst stress-scenario loss (% of value) |
+
+### Assumptions, Limitations & Model Risk
+- **1-day horizon only** (multi-day requests are flagged under `unsupported` and run at 1 day).
+- **Simple daily returns** with daily rebalancing (`r_p = w^T r`); **long-only** weights (shorts rejected in v1).
+- **Normality & constant correlation**: Parametric and Gaussian Monte Carlo VaR/ES understate fat-tail risk; Historical VaR depends on the chosen lookback window.
+- **No liquidity or transaction-cost modeling**; VaR is a quantile threshold, **not** a worst-case loss.
+- **Price cache**: Hashed CSVs under `data/price_cache/` (12h TTL only when `end` is within the last 2 days).
 
 ---
 

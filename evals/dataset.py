@@ -179,3 +179,55 @@ BENCHMARK_SCENARIOS: List[Dict[str, Any]] = [
         "description": "Retrieves Apple Intelligence investments and rapid technological transition disclosures."
     }
 ]
+
+# ==================== CATEGORY 5: PORTFOLIO RISK (Deterministic Offline Suite) ====================
+PORTFOLIO_RISK_SCENARIOS: List[Dict[str, Any]] = [
+    {
+        "id": "pf_var_3asset_pct",
+        "category": "portfolio_risk",
+        "query": "Compute 1-day 99% VaR for 40% AAPL 35% GOOGL 25% MSFT",
+        "expected_intent": "portfolio_risk",
+        "expected_tickers": ["AAPL", "GOOGL", "MSFT"],
+        "expected_weights": [0.40, 0.35, 0.25],
+    },
+    {
+        "id": "pf_var_equal_default",
+        "category": "portfolio_risk",
+        "query": "Value at risk for AAPL, GOOGL, MSFT",
+        "expected_intent": "portfolio_risk",
+        "expected_tickers": ["AAPL", "GOOGL", "MSFT"],
+        "expected_weights": None,
+    },
+    {
+        "id": "pf_es_two_asset",
+        "category": "portfolio_risk",
+        "query": "What is the expected shortfall of 60% AAPL 40% MSFT?",
+        "expected_intent": "portfolio_risk",
+        "expected_tickers": ["AAPL", "MSFT"],
+        "expected_weights": [0.60, 0.40],
+    },
+    {
+        "id": "pf_stress_two_asset",
+        "category": "portfolio_risk",
+        "query": "Run a stress test on my portfolio of AAPL and MSFT",
+        "expected_intent": "portfolio_risk",
+        "expected_tickers": ["AAPL", "MSFT"],
+        "expected_weights": None,
+    },
+    {
+        "id": "pf_corr_spike",
+        "category": "portfolio_risk",
+        "query": "Correlation spike analysis for 50% AAPL 50% GOOGL",
+        "expected_intent": "portfolio_risk",
+        "expected_tickers": ["AAPL", "GOOGL"],
+        "expected_weights": [0.50, 0.50],
+    },
+    {
+        "id": "pf_single_asset_var",
+        "category": "portfolio_risk",
+        "query": "Compute 1-day VaR for AAPL",
+        "expected_intent": "portfolio_risk",
+        "expected_tickers": ["AAPL"],
+        "expected_weights": None,
+    },
+]
