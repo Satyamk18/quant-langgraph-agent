@@ -24,3 +24,4 @@ scratch/
 outputs/*.png
 outputs/*.py
 data/chroma_db/
+data/price_cache/

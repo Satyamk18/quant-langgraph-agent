@@ -1,9 +1,11 @@
 ﻿import sys, os
+import pytest
 sys.path.insert(0, os.path.abspath("."))
 import json
 from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
 
+@pytest.mark.network
 def test_financial():
     res = fetch_financial_metrics("AAPL")
     assert res["symbol"] == "AAPL"

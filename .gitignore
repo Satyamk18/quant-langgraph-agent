@@ -16,6 +16,7 @@ __pycache__/
 
 # Local Vector Database & Cache
 data/chroma_db/
+data/price_cache/
 data/checkpoints.sqlite*
 data/traces.jsonl
 data/alpha_agent.log

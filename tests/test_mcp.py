@@ -2,6 +2,7 @@
 import sys
 import json
 import asyncio
+import pytest
 
 sys.path.insert(0, os.path.abspath("."))
 
@@ -16,6 +17,7 @@ async def test_mcp_tool_listing():
     assert "run_backtest_sandbox" in tool_names, "Missing run_backtest_sandbox tool"
     print(f"  -> Passed! Found {len(tools)} registered MCP tools: {tool_names}")
 
+@pytest.mark.network
 async def test_mcp_financial_metrics():
     print("[TEST 2/4] Testing get_financial_metrics tool via MCP...")
     res = await server.call_tool("get_financial_metrics", {"ticker": "BA"})
@@ -28,6 +30,8 @@ async def test_mcp_financial_metrics():
     assert "solvency_and_liquidity" in data
     print(f"  -> Passed! Ticker: {data['symbol']}, Altman Z-Score: {data['altman_z_score']['score']}")
 
+@pytest.mark.network
+@pytest.mark.llm
 async def test_mcp_sec_filings_rag():
     print("[TEST 3/4] Testing search_sec_filings RAG tool via MCP...")
     res = await server.call_tool("search_sec_filings", {"query": "debt obligations", "ticker": "BA"})

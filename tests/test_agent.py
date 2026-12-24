@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import pytest
 
 # Ensure project root is on sys.path
 sys.path.insert(0, os.path.abspath("."))
@@ -10,6 +11,7 @@ from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
 from src.graph import should_retry_edge, route_intent_edge, build_alpha_graph
 
+@pytest.mark.network
 def test_financial_audit():
     print("[TEST 1/5] Testing deterministic financial audit tool on AAPL...")
     data = fetch_financial_metrics("AAPL")

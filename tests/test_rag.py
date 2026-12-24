@@ -1,5 +1,6 @@
 ﻿import os
 import sys
+import pytest
 
 sys.path.insert(0, os.path.abspath("."))
 
@@ -7,12 +8,16 @@ from src.rag.vectorstore import ingest_filings, query_filings
 from src.state import AgentState
 from src.graph import route_intent_edge, build_alpha_graph
 
+@pytest.mark.network
+@pytest.mark.llm
 def test_rag_ingestion():
     print("[TEST 1/4] Testing filing ingestion into ChromaDB...")
     num_chunks = ingest_filings()
     assert num_chunks > 0, "No chunks were ingested."
     print(f"  -> Passed! Ingested {num_chunks} semantic chunks.")
 
+@pytest.mark.network
+@pytest.mark.llm
 def test_rag_retrieval_ticker_filter():
     print("[TEST 2/4] Testing vector search with ticker filtering (BA vs AAPL)...")
     ba_results = query_filings("debt obligations and liquidity", ticker="BA", top_k=2)
@@ -29,6 +34,8 @@ def test_rag_retrieval_ticker_filter():
         assert "apple" in r["source"].lower()
     print("  -> Passed! Apple search correctly filtered to Apple documents.")
 
+@pytest.mark.network
+@pytest.mark.llm
 def test_rag_citations_structure():
     print("[TEST 3/4] Testing RAG citation metadata formatting...")
     results = query_filings("FAA oversight", ticker="BA", top_k=1)

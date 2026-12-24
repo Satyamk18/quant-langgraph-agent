@@ -63,6 +63,11 @@ def parse_percentage_or_float(val: Any) -> Optional[float]:
 
 # ==================== NODE DEFINITIONS ====================
 
+_COMMITTEE_RE = re.compile(
+    r"\b(committee|comprehensive|full review|mandates?|cio)\b", re.IGNORECASE
+)
+
+
 def classify_intent_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> Dict[str, Any]:
@@ -91,7 +96,7 @@ def classify_intent_node(
         
     # Heuristic fallback safety
     q = state["query"].lower()
-    if any(w in q for w in ["committee", "comprehensive", "full review", "mandate", "cio"]):
+    if _COMMITTEE_RE.search(q):
         intent = "committee"
     elif any(w in q for w in ["10-k", "filing", "risk factor", "disclose", "annual report", "supply chain", "footnote", "faa", "why is", "qualitative"]):
         intent = "filing_qa"
