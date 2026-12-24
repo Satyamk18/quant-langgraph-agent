@@ -183,6 +183,10 @@ def run_agent(
             "risk_review": None,
             "risk_review_count": 0,
             "max_risk_reviews": 2,
+            "portfolio_spec": None,
+            "portfolio_result": None,
+            "portfolio_review": None,
+            "portfolio_error": None,
             "final_report": "",
             "messages": []
         }

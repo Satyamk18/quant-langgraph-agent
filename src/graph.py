@@ -23,10 +23,21 @@ from src.prompts import (
     FILING_RAG_PROMPT,
     ADVERSARIAL_RISK_PROMPT,
     QUANT_REHEDGE_PROMPT,
-    COMMITTEE_SYNTHESIS_PROMPT
+    COMMITTEE_SYNTHESIS_PROMPT,
+    PORTFOLIO_EXTRACTION_PROMPT,
+    PORTFOLIO_REPORT_PROMPT,
 )
+from src.risk_engine.formatting import (
+    build_facts_block,
+    check_narrative_grounding,
+    render_template_report,
+)
+from src.risk_engine.market_data import DataError
+from src.risk_engine.policy import evaluate_policy
+from src.risk_engine.schemas import PortfolioSpec, validate_ticker_symbol
 from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
+from src.tools.portfolio_risk import run_portfolio_risk
 from src.rag.vectorstore import query_filings
 
 _logger = get_logger("graph")
@@ -63,9 +74,58 @@ def parse_percentage_or_float(val: Any) -> Optional[float]:
 
 # ==================== NODE DEFINITIONS ====================
 
+_ALLOWED_INTENTS = {
+    "backtest",
+    "financial_health",
+    "filing_qa",
+    "committee",
+    "portfolio_risk",
+}
+_FILING_KEYWORDS = [
+    "10-k", "filing", "risk factor", "disclose", "annual report",
+    "supply chain", "footnote", "faa", "why is", "qualitative",
+]
 _COMMITTEE_RE = re.compile(
     r"\b(committee|comprehensive|full review|mandates?|cio)\b", re.IGNORECASE
 )
+_STRONG_PORTFOLIO_RE = re.compile(
+    r"\b(value[- ]at[- ]risk|var|c?var|expected shortfall|correlation (spike|shock|stress)|kupiec)\b",
+    re.IGNORECASE,
+)
+_WEAK_PORTFOLIO_RE = re.compile(
+    r"\b(stress[- ]?tests?|stress[- ]?testing|scenario analysis|portfolio risk|var backtest|risk of my (portfolio|holdings))\b",
+    re.IGNORECASE,
+)
+_PORTFOLIO_CONTEXT_RE = re.compile(
+    r"\b(portfolio|holdings|positions|allocation|weights?)\b|\d+(\.\d+)?\s*%\s*[A-Z]{1,5}\b",
+    re.IGNORECASE,
+)
+_STRATEGY_RE = re.compile(
+    r"\b(sma|ema|rsi|macd|bollinger|crossover|moving average|strategy|backtest)\b",
+    re.IGNORECASE,
+)
+_PORTFOLIO_STOP_WORDS = {
+    "VAR", "CVAR", "ES", "USD", "THE", "AND", "FOR", "MY", "OF", "ON", "A", "I",
+    "PORTFOLIO", "RISK", "STRESS", "TEST", "TESTING", "VALUE", "AT", "IN", "TO",
+    "WITH", "BY", "IS", "OR", "AN", "ALL", "RUN", "WHAT", "COMPUTE", "CHECK",
+    "GET", "SHOW", "ME", "EXPECTED", "SHORTFALL", "CORRELATION", "SPIKE", "SHOCK",
+    "SCENARIO", "ANALYSIS", "BACKTEST", "KUPIEC", "DAY", "ONE", "TECH", "HOLDINGS",
+    "ALLOCATION", "WEIGHT", "WEIGHTS", "YEAR", "YEARS", "LOOKBACK", "STOCK", "STOCKS",
+    "CRO", "CIO", "HISTORICAL", "PARAMETRIC", "MONTE", "CARLO", "MC", "PCT", "PERCENT",
+    "CALCULATE", "ESTIMATE", "EVALUATE", "MEASURE", "REPORT", "FROM", "USING", "FOR",
+    "ITS", "OUR", "THIS", "THAT", "CAN", "HOW", "DO", "PLEASE", "TODAY", "DAILY",
+}
+
+
+def is_portfolio_risk_query(q: str) -> bool:
+    """Deterministic override detecting portfolio VaR / ES / stress-test queries."""
+    if any(k in q.lower() for k in _FILING_KEYWORDS):
+        return False
+    if _STRONG_PORTFOLIO_RE.search(q):
+        return True
+    if _WEAK_PORTFOLIO_RE.search(q):
+        return bool(_PORTFOLIO_CONTEXT_RE.search(q)) and not _STRATEGY_RE.search(q)
+    return False
 
 
 def classify_intent_node(
@@ -73,7 +133,7 @@ def classify_intent_node(
 ) -> Dict[str, Any]:
     """
     Chief Investment Officer (Supervisor) triage:
-    Classifies user query intent into backtest, financial_health, filing_qa, or committee.
+    Classifies user query intent into backtest, financial_health, filing_qa, committee, or portfolio_risk.
     """
     llm = get_llm(temperature=0.0)
     messages = [
@@ -89,8 +149,11 @@ def classify_intent_node(
         json_match = re.search(r"\{.*?\}", content, re.DOTALL)
         if json_match:
             data = json.loads(json_match.group(0))
-            intent = data.get("intent", "backtest")
-            ticker = data.get("ticker", "SPY").upper()
+            candidate = data.get("intent", "backtest")
+            intent = candidate if candidate in _ALLOWED_INTENTS else "backtest"
+            raw_ticker = data.get("ticker", "SPY")
+            if isinstance(raw_ticker, str) and raw_ticker.strip():
+                ticker = raw_ticker.strip().upper()
     except Exception:
         pass
         
@@ -98,10 +161,14 @@ def classify_intent_node(
     q = state["query"].lower()
     if _COMMITTEE_RE.search(q):
         intent = "committee"
-    elif any(w in q for w in ["10-k", "filing", "risk factor", "disclose", "annual report", "supply chain", "footnote", "faa", "why is", "qualitative"]):
+    elif any(w in q for w in _FILING_KEYWORDS):
         intent = "filing_qa"
     elif any(w in q for w in ["balance sheet", "health", "debt to equity", "solvency", "pe ratio", "ratios", "altman"]):
         intent = "financial_health"
+
+    # Portfolio VaR / stress-test override (never overrides filing_qa per V4)
+    if is_portfolio_risk_query(state["query"]):
+        intent = "portfolio_risk"
 
     _logger.info(
         "Classified query intent",
@@ -117,12 +184,16 @@ def classify_intent_node(
         "max_risk_reviews": state.get("max_risk_reviews", 2)
     }
 
-def route_intent_edge(state: AgentState) -> Literal["financial_health", "generate_code", "filing_rag"]:
+def route_intent_edge(
+    state: AgentState,
+) -> Literal["financial_health", "generate_code", "filing_rag", "parse_portfolio"]:
     """Routes query based on classified intent."""
     if state["intent"] == "financial_health":
         return "financial_health"
     elif state["intent"] == "filing_qa":
         return "filing_rag"
+    elif state["intent"] == "portfolio_risk":
+        return "parse_portfolio"
     return "generate_code"
 
 # ----------------- SPECIALIST: SEC 10-K FORENSIC AUDITOR -----------------
@@ -510,6 +581,260 @@ def synthesize_report_node(
         "final_report": report_text
     }
 
+# ----------------- SPECIALIST: PORTFOLIO VAR / STRESS ENGINE -----------------
+
+def _regex_extract_portfolio(query: str) -> Dict[str, Any]:
+    """Deterministic fallback parser for tickers & percentage weights."""
+    pair_before = re.findall(r"(\d+(?:\.\d+)?)\s*%\s*([A-Za-z][A-Za-z0-9.\-]{0,9})", query)
+    pair_after = re.findall(r"\b([A-Z][A-Z0-9.\-]{0,9})\s+(\d+(?:\.\d+)?)\s*%", query)
+
+    tickers: List[str] = []
+    weights: List[float] = []
+    seen = set()
+
+    for w_str, t_raw in pair_before:
+        t_up = t_raw.upper()
+        if t_up in _PORTFOLIO_STOP_WORDS:
+            continue
+        try:
+            sym = validate_ticker_symbol(t_up)
+        except ValueError:
+            continue
+        if sym not in seen:
+            seen.add(sym)
+            tickers.append(sym)
+            weights.append(float(w_str))
+
+    if not tickers and pair_after:
+        for t_raw, w_str in pair_after:
+            t_up = t_raw.upper()
+            if t_up in _PORTFOLIO_STOP_WORDS:
+                continue
+            try:
+                sym = validate_ticker_symbol(t_up)
+            except ValueError:
+                continue
+            if sym not in seen:
+                seen.add(sym)
+                tickers.append(sym)
+                weights.append(float(w_str))
+
+    if tickers:
+        return {"tickers": tickers, "weights": weights}
+
+    # No explicit weight pairs; scan for standalone uppercase ticker tokens
+    for tok in re.findall(r"\b([A-Z][A-Z0-9.\-]{0,6})\b", query):
+        if tok in _PORTFOLIO_STOP_WORDS or tok.isdigit():
+            continue
+        try:
+            sym = validate_ticker_symbol(tok)
+        except ValueError:
+            continue
+        if sym not in seen:
+            seen.add(sym)
+            tickers.append(sym)
+
+    return {"tickers": tickers, "weights": None}
+
+
+def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
+    """Extracts the first JSON object from an LLM response (handles nested braces)."""
+    cleaned = raw_text.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, re.DOTALL)
+    if fence:
+        cleaned = fence.group(1).strip()
+    try:
+        obj = json.loads(cleaned)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        pass
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(cleaned[start : end + 1])
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            pass
+    return None
+
+
+def parse_portfolio_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
+    """Extracts and validates a PortfolioSpec from the user query (LLM + regex fallback)."""
+    query = state.get("query", "")
+    spec: Optional[PortfolioSpec] = None
+    first_error: Optional[str] = None
+
+    # 1. Primary path: LLM structured extraction
+    try:
+        llm = get_llm(temperature=0.0)
+        response = llm.invoke(
+            [
+                SystemMessage(content=PORTFOLIO_EXTRACTION_PROMPT),
+                HumanMessage(content=f"User Request: {query}"),
+            ],
+            config=config,
+        )
+        raw = extract_text_content(response.content)
+        data = _extract_json_object(raw)
+        if data is not None:
+            kwargs: Dict[str, Any] = {"tickers": data.get("tickers") or []}
+            if data.get("weights") is not None:
+                kwargs["weights"] = data["weights"]
+            if data.get("portfolio_value") is not None:
+                kwargs["portfolio_value"] = data["portfolio_value"]
+            if data.get("lookback_years") is not None:
+                kwargs["lookback_years"] = data["lookback_years"]
+            if data.get("shocks") is not None:
+                kwargs["shocks"] = data["shocks"]
+            if data.get("corr_rho") is not None:
+                kwargs["corr_rho"] = data["corr_rho"]
+            if data.get("horizon_days") is not None:
+                kwargs["horizon_days"] = data["horizon_days"]
+            spec = PortfolioSpec(**kwargs)
+        else:
+            first_error = "LLM returned invalid JSON for portfolio extraction."
+    except Exception as exc:
+        first_error = str(exc)
+
+    # 2. Deterministic regex fallback if LLM returned invalid JSON or failed
+    if spec is None:
+        # Preserve specific weight/schema validation errors when LLM extracted tickers
+        parsed = _regex_extract_portfolio(query)
+        if not parsed["tickers"]:
+            msg = (
+                first_error
+                if first_error and "weight" in first_error.lower()
+                else "I couldn't find any tickers. Please list them, e.g. 'VaR for 40% AAPL, 60% MSFT'."
+            )
+            return {
+                "portfolio_spec": None,
+                "portfolio_error": msg,
+            }
+        try:
+            spec = PortfolioSpec(tickers=parsed["tickers"], weights=parsed["weights"])
+        except Exception as exc:
+            return {
+                "portfolio_spec": None,
+                "portfolio_error": f"Could not validate portfolio parameters: {exc}",
+            }
+
+    _logger.info(
+        f"Parsed portfolio spec for {spec.tickers}",
+        extra={"node": "parse_portfolio", "ticker": spec.tickers[0]},
+    )
+    return {
+        "portfolio_spec": spec.model_dump(),
+        "ticker": spec.tickers[0],
+        "portfolio_error": None,
+    }
+
+
+def after_parse_portfolio_edge(
+    state: AgentState,
+) -> Literal["portfolio_risk_engine", "synthesize_portfolio_report"]:
+    if state.get("portfolio_error"):
+        return "synthesize_portfolio_report"
+    return "portfolio_risk_engine"
+
+
+def portfolio_risk_engine_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
+    """Runs the deterministic in-process VaR, ES, stress, and backtest engine (0 LLM tokens)."""
+    if state.get("portfolio_error"):
+        return {"portfolio_error": state["portfolio_error"]}
+
+    spec_dict = state.get("portfolio_spec") or {}
+    thread_id = (config or {}).get("configurable", {}).get("thread_id") if config else None
+
+    try:
+        spec = PortfolioSpec(**spec_dict)
+        result = run_portfolio_risk(spec, thread_id=thread_id)
+    except (DataError, ValueError) as exc:
+        _logger.warning(
+            f"Portfolio risk engine error: {exc}",
+            extra={"node": "portfolio_risk_engine"},
+        )
+        return {"portfolio_error": str(exc), "portfolio_result": None}
+
+    _logger.info(
+        f"Portfolio risk engine completed ({result['meta']['n_returns']} returns)",
+        extra={"node": "portfolio_risk_engine", "ticker": spec.tickers[0]},
+    )
+    return {"portfolio_result": result, "portfolio_error": None}
+
+
+def after_portfolio_engine_edge(
+    state: AgentState,
+) -> Literal["portfolio_risk_officer", "synthesize_portfolio_report"]:
+    if state.get("portfolio_error"):
+        return "synthesize_portfolio_report"
+    return "portfolio_risk_officer"
+
+
+def portfolio_risk_officer_node(state: AgentState) -> Dict[str, Any]:
+    """Evaluates portfolio risk results against deterministic CRO limits and model-risk rules."""
+    result = state.get("portfolio_result") or {}
+    review = evaluate_policy(result)
+    _logger.info(
+        f"Portfolio CRO verdict: {review['limit_status']}",
+        extra={"node": "portfolio_risk_officer", "ticker": state.get("ticker")},
+    )
+    return {"portfolio_review": review}
+
+
+def synthesize_portfolio_report_node(
+    state: AgentState, config: Optional[RunnableConfig] = None
+) -> Dict[str, Any]:
+    """Builds the grounded CRO portfolio risk memo (with deterministic template fallback)."""
+    if state.get("portfolio_error"):
+        return {
+            "final_report": (
+                f"❌ **Portfolio Risk Analysis Incomplete**\n\n{state['portfolio_error']}"
+            )
+        }
+
+    result = state.get("portfolio_result") or {}
+    review = state.get("portfolio_review") or {}
+    scorecard = review.get("scorecard_md", "")
+
+    facts = build_facts_block(result, review)
+    narrative: Optional[str] = None
+    fallback_note = False
+    try:
+        llm = get_llm(temperature=0.2)
+        response = llm.invoke(
+            [
+                SystemMessage(content=PORTFOLIO_REPORT_PROMPT),
+                HumanMessage(content=f"FACTS:\n{facts}\n\nUser Question: {state.get('query', '')}"),
+            ],
+            config=config,
+        )
+        candidate = extract_text_content(response.content)
+        if check_narrative_grounding(candidate, result):
+            narrative = candidate
+        else:
+            _logger.warning(
+                "LLM portfolio narrative failed dollar grounding check; using template.",
+                extra={"node": "synthesize_portfolio_report"},
+            )
+            fallback_note = True
+    except Exception as exc:
+        _logger.warning(
+            f"LLM portfolio report synthesis failed ({exc}); using template.",
+            extra={"node": "synthesize_portfolio_report"},
+        )
+        fallback_note = True
+
+    if narrative is None:
+        narrative = render_template_report(result, review, fallback_note=fallback_note)
+
+    return {"final_report": scorecard + narrative}
+
+
 # ==================== RUN CONFIG & GRAPH BUILDER ====================
 
 def build_run_config(
@@ -568,20 +893,45 @@ def build_alpha_graph(
     workflow.add_node("adversarial_risk_officer", adversarial_risk_officer_node)
     workflow.add_node("rehedge_code", rehedge_code_node)
     workflow.add_node("synthesize_report", synthesize_report_node)
+    workflow.add_node("parse_portfolio", parse_portfolio_node)
+    workflow.add_node("portfolio_risk_engine", portfolio_risk_engine_node)
+    workflow.add_node("portfolio_risk_officer", portfolio_risk_officer_node)
+    workflow.add_node("synthesize_portfolio_report", synthesize_portfolio_report_node)
     
     # Register Entry Edge
     workflow.add_edge(START, "classify_intent")
     
-    # Conditional edge from intent classification (3-Way Branching)
+    # Conditional edge from intent classification (4-Way Branching)
     workflow.add_conditional_edges(
         "classify_intent",
         route_intent_edge,
         {
             "filing_rag": "filing_rag",
             "financial_health": "financial_health",
-            "generate_code": "generate_code"
+            "generate_code": "generate_code",
+            "parse_portfolio": "parse_portfolio",
         }
     )
+
+    # Portfolio VaR / Stress-Test branch
+    workflow.add_conditional_edges(
+        "parse_portfolio",
+        after_parse_portfolio_edge,
+        {
+            "portfolio_risk_engine": "portfolio_risk_engine",
+            "synthesize_portfolio_report": "synthesize_portfolio_report",
+        },
+    )
+    workflow.add_conditional_edges(
+        "portfolio_risk_engine",
+        after_portfolio_engine_edge,
+        {
+            "portfolio_risk_officer": "portfolio_risk_officer",
+            "synthesize_portfolio_report": "synthesize_portfolio_report",
+        },
+    )
+    workflow.add_edge("portfolio_risk_officer", "synthesize_portfolio_report")
+    workflow.add_edge("synthesize_portfolio_report", END)
     
     # RAG branch completes after synthesis
     workflow.add_edge("filing_rag", END)

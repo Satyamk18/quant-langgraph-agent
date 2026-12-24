@@ -44,6 +44,12 @@ class AgentState(TypedDict):
     risk_review: Optional[RiskReview]       # Risk Officer's audit verdict & directives
     risk_review_count: int                  # Re-hedging cycle counter
     max_risk_reviews: int                   # Maximum allowed re-hedge attempts (default: 2)
+
+    # Portfolio VaR / Stress-Test Risk Engine state
+    portfolio_spec: Optional[Dict[str, Any]]      # Validated PortfolioSpec as plain dict
+    portfolio_result: Optional[Dict[str, Any]]    # Deterministic engine result (JSON-safe)
+    portfolio_review: Optional[Dict[str, Any]]    # CRO limit evaluation (JSON-safe)
+    portfolio_error: Optional[str]                # User-facing error or clarification message
     
     # Synthesis & Message History
     final_report: str             # Final LLM synthesis report / Investment Memorandum

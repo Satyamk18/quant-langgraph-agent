@@ -56,6 +56,10 @@ def evaluate_scenario(scenario: Dict[str, Any], graph=None, max_api_retries: int
             "metrics": None,
             "chart_path": None,
             "sources": None,
+            "portfolio_spec": None,
+            "portfolio_result": None,
+            "portfolio_review": None,
+            "portfolio_error": None,
             "final_report": "",
             "messages": []
         }
