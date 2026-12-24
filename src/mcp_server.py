@@ -15,6 +15,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from mcp.server.mcpserver import MCPServer
 from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
+from src.tools.portfolio_risk import run_portfolio_risk
+from src.risk_engine.schemas import PortfolioSpec
 from src.rag.vectorstore import query_filings
 from src.observability import flush_traces, trace_span
 
@@ -85,6 +87,46 @@ def run_backtest_sandbox(code: str) -> str:
             return json.dumps(res, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Sandbox execution runner error: {str(e)}"})
+    finally:
+        flush_traces()
+
+@server.tool(
+    name="analyze_portfolio_risk",
+    description="Computes 1-day Value-at-Risk (historical, parametric, Monte Carlo), Expected Shortfall, stress scenarios, a correlation-spike analysis and a rolling VaR backtest for an equity portfolio."
+)
+def analyze_portfolio_risk(
+    tickers: list[str],
+    weights: Optional[list[float]] = None,
+    portfolio_value: float = 1_000_000.0,
+    lookback_years: int = 5,
+    shocks: Optional[dict[str, float]] = None,
+    corr_rho: float = 0.85,
+) -> str:
+    """
+    Args:
+        tickers: List of 1 to 10 equity ticker symbols (e.g. ['AAPL', 'GOOGL', 'MSFT']).
+        weights: Optional weights aligned with tickers (sum to 1.0 or 100%). Equal weights if omitted.
+        portfolio_value: Total portfolio value in USD (default 1,000,000).
+        lookback_years: Historical lookback window in years (1-15, default 5).
+        shocks: Optional custom ticker->shock mapping (fractional returns in [-1, 1]).
+        corr_rho: Target off-diagonal correlation for correlation-spike stress (default 0.85).
+    Returns:
+        JSON string containing VaR/ES, scenarios, correlation spike, backtest, and CRO checks.
+    """
+    try:
+        with trace_span("mcp.analyze_portfolio_risk", {"alpha_agent.n_assets": len(tickers or [])}):
+            spec = PortfolioSpec(
+                tickers=tickers,
+                weights=weights,
+                portfolio_value=portfolio_value,
+                lookback_years=lookback_years,
+                shocks=shocks,
+                corr_rho=corr_rho,
+            )
+            result = run_portfolio_risk(spec)
+            return json.dumps(result, indent=2)
+    except Exception as e:
+        return json.dumps({"error": f"Portfolio risk analysis failed: {str(e)}"})
     finally:
         flush_traces()
 

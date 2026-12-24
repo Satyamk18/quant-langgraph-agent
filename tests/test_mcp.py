@@ -15,6 +15,7 @@ async def test_mcp_tool_listing():
     assert "get_financial_metrics" in tool_names, "Missing get_financial_metrics tool"
     assert "search_sec_filings" in tool_names, "Missing search_sec_filings tool"
     assert "run_backtest_sandbox" in tool_names, "Missing run_backtest_sandbox tool"
+    assert "analyze_portfolio_risk" in tool_names, "Missing analyze_portfolio_risk tool"
     print(f"  -> Passed! Found {len(tools)} registered MCP tools: {tool_names}")
 
 @pytest.mark.network
@@ -66,6 +67,32 @@ print("===METRICS_JSON_END===")
     assert data["success"] is True
     assert data["metrics"]["total_strategy_return"] == "18.5%"
     print(f"  -> Passed! Sandbox executed via MCP. Strategy Return: {data['metrics']['total_strategy_return']}")
+
+async def test_mcp_analyze_portfolio_risk_offline(monkeypatch):
+    import pandas as pd
+    import src.mcp_server as mcp_mod
+    from src.risk_engine.schemas import RiskRunOptions
+    from src.risk_engine.service import analyze_portfolio
+    from tests.risk_engine.conftest import FIXTURE_PRICES_PATH
+
+    prices = pd.read_csv(FIXTURE_PRICES_PATH, index_col=0, parse_dates=True)
+    monkeypatch.setattr(
+        mcp_mod,
+        "run_portfolio_risk",
+        lambda spec: analyze_portfolio(spec, prices=prices, options=RiskRunOptions(mc_simulations=5_000)),
+    )
+
+    res = await server.call_tool(
+        "analyze_portfolio_risk",
+        {"tickers": ["AAPL", "GOOGL", "MSFT"], "weights": [0.4, 0.35, 0.25]},
+    )
+    data = json.loads(res.content[0].text)
+    assert "var" in data
+    assert "0.95" in data["var"] and "0.99" in data["var"]
+
+    bad = await server.call_tool("analyze_portfolio_risk", {"tickers": ["../../bad"]})
+    bad_data = json.loads(bad.content[0].text)
+    assert "error" in bad_data
 
 async def main():
     print("==========================================")

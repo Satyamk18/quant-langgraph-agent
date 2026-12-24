@@ -107,6 +107,82 @@ def display_telemetry_summary(summary: dict):
     console.print(table)
 
 
+def display_portfolio_tables(result: dict, review: Optional[dict] = None):
+    """Displays VaR/ES, scenarios, correlation spike, backtest, and CRO verdict tables."""
+    from src.risk_engine.formatting import format_usd
+
+    meta = result["meta"]
+    var_d = result["var"]
+
+    var_table = Table(
+        title=f"1-Day Portfolio VaR & ES ({format_usd(meta['portfolio_value'])} | {', '.join(meta['tickers'])})",
+        show_header=True,
+        header_style="bold magenta",
+    )
+    var_table.add_column("Method", style="cyan", width=22)
+    var_table.add_column("95% ($ loss)", justify="right", style="bold green")
+    var_table.add_column("99% ($ loss)", justify="right", style="bold yellow")
+    for key, label in [
+        ("historical", "Historical VaR"),
+        ("parametric", "Parametric VaR"),
+        ("monte_carlo", "Monte Carlo VaR"),
+        ("parametric_es", "Parametric ES"),
+        ("historical_es", "Historical ES"),
+    ]:
+        var_table.add_row(label, format_usd(var_d["0.95"][key]), format_usd(var_d["0.99"][key]))
+    console.print(var_table)
+
+    sc_table = Table(title="Stress Scenarios & Correlation Spike", show_header=True, header_style="bold cyan")
+    sc_table.add_column("Scenario", style="yellow", width=34)
+    sc_table.add_column("P&L ($)", justify="right", style="white")
+    sc_table.add_column("Impact (%)", justify="right", style="cyan")
+    for sc in result["scenarios"]:
+        sc_table.add_row(sc["name"], format_usd(sc["pnl"]), f"{sc['pnl_pct']:+.2f}%")
+    corr = result["correlation_spike"]
+    if corr.get("skipped"):
+        sc_table.add_row("Correlation Spike", "Skipped", str(corr.get("reason") or ""))
+    else:
+        sc_table.add_row(
+            f"Corr Spike (rho={corr['rho']:.2f}) 95% VaR",
+            f"{format_usd(corr['baseline_var']['0.95'])} -> {format_usd(corr['stressed_var']['0.95'])}",
+            f"{corr['increase_pct']['0.95']:+.2f}%",
+        )
+    console.print(sc_table)
+
+    bt = result["backtest"]
+    bt_table = Table(title=f"Rolling Backtest ({bt['window']}d window)", show_header=True, header_style="bold blue")
+    bt_table.add_column("Confidence", style="cyan", width=12)
+    bt_table.add_column("Tested / Breaches", style="white", width=22)
+    bt_table.add_column("Rate (Expected)", style="white", width=22)
+    bt_table.add_column("Kupiec LR / p", style="white")
+    if bt.get("skipped"):
+        bt_table.add_row("-", "Skipped", "-", str(bt.get("reason") or ""))
+    else:
+        for ck in ("0.95", "0.99"):
+            b = bt["results"][ck]
+            bt_table.add_row(
+                f"{float(ck)*100:.0f}%",
+                f"{b['n_tested']} / {b['n_breaches']}",
+                f"{b['breach_rate']*100:.2f}% ({b['expected_rate']*100:.2f}%)",
+                f"{b['kupiec_lr']:.3f} / {b['kupiec_p']:.3f}",
+            )
+    console.print(bt_table)
+
+    if review:
+        status = review.get("limit_status", "UNKNOWN")
+        color = "green" if status == "WITHIN_LIMITS" else "red"
+        lines = [f"[bold {color}]CRO Verdict: {status}[/bold {color}]"]
+        if review.get("violations"):
+            lines.append("[bold red]Violations:[/bold red] " + " | ".join(review["violations"]))
+        if review.get("warnings"):
+            lines.append("[yellow]Warnings:[/yellow] " + " | ".join(review["warnings"]))
+        console.print(Panel("\n".join(lines), title="CRO Portfolio Limit Check", border_style=color))
+
+    artifacts = result.get("artifacts") or {}
+    if artifacts:
+        console.print("[bold green]Portfolio Risk Plots:[/bold green] " + ", ".join(artifacts.values()))
+
+
 def display_thread_history(thread_id: str):
     """Displays persisted LangGraph superstep checkpoints for a given thread_id."""
     from src.graph import build_alpha_graph
@@ -233,6 +309,15 @@ def run_agent(
                                 status.update("[yellow]Re-hedging strategy per Risk Officer directive...[/yellow]")
                             elif node_name == "financial_health":
                                 status.update("[cyan]Fetched fundamental data & synthesizing health audit...[/cyan]")
+                            elif node_name == "parse_portfolio":
+                                status.update("[cyan]Extracting & validating portfolio specification...[/cyan]")
+                            elif node_name == "portfolio_risk_engine":
+                                status.update("[cyan]Computing VaR, ES, stress scenarios & rolling backtest...[/cyan]")
+                            elif node_name == "portfolio_risk_officer":
+                                pf_rev = state_update.get("portfolio_review") or {}
+                                status.update(f"[magenta]CRO Portfolio Verdict:[/magenta] {pf_rev.get('limit_status')}")
+                            elif node_name == "synthesize_portfolio_report":
+                                status.update("[green]Grounding & finalizing portfolio risk memo...[/green]")
                             elif node_name == "synthesize_report":
                                 status.update("[green]Generating final executive summary...[/green]")
 
@@ -249,6 +334,11 @@ def run_agent(
     if final_state.get("sources"):
         console.print("\n")
         display_sources_table(final_state["sources"])
+
+    # 2b. Display Portfolio Risk tables (if VaR / stress-test run)
+    if final_state.get("portfolio_result"):
+        console.print("\n")
+        display_portfolio_tables(final_state["portfolio_result"], final_state.get("portfolio_review"))
 
     # 3. Display Equity Curve location if available
     if final_state.get("chart_path") and os.path.exists(final_state["chart_path"]):
@@ -281,7 +371,52 @@ def main():
     parser.add_argument("--history", action="store_true", help="Show persisted checkpoint supersteps for --thread-id")
     parser.add_argument("--list-threads", action="store_true", help="List recent persisted checkpoint threads")
     parser.add_argument("--telemetry", action="store_true", help="Display full OTel/LangSmith observability summary")
+    # Direct LLM-free VaR / Stress-Test mode
+    parser.add_argument("--var", action="store_true", help="Run direct deterministic VaR/stress analysis without LLM")
+    parser.add_argument("--tickers", type=str, default=None, help="Comma-separated tickers for --var (e.g. AAPL,GOOGL,MSFT)")
+    parser.add_argument("--weights", type=str, default=None, help="Comma-separated weights for --var (e.g. 0.4,0.35,0.25)")
+    parser.add_argument("--value", type=float, default=1_000_000.0, help="Portfolio value in USD for --var")
+    parser.add_argument("--lookback-years", type=int, default=5, help="Lookback window in years for --var (1-15)")
+    parser.add_argument("--rho", type=float, default=0.85, help="Correlation spike rho for --var")
+    parser.add_argument("--offline", action="store_true", help="Use cached prices only (sets ALPHA_OFFLINE=1)")
     args = parser.parse_args()
+
+    if args.offline:
+        os.environ["ALPHA_OFFLINE"] = "1"
+
+    if args.var:
+        from src.observability import flush_traces
+        from src.risk_engine.market_data import DataError
+        from src.risk_engine.policy import evaluate_policy
+        from src.risk_engine.schemas import PortfolioSpec
+        from src.tools.portfolio_risk import run_portfolio_risk
+
+        if not args.tickers:
+            console.print("[red]--var requires --tickers (e.g. --tickers AAPL,GOOGL,MSFT)[/red]")
+            sys.exit(1)
+        try:
+            tickers_list = [t.strip() for t in args.tickers.split(",") if t.strip()]
+            weights_list = (
+                [float(w.strip()) for w in args.weights.split(",") if w.strip()]
+                if args.weights
+                else None
+            )
+            spec = PortfolioSpec(
+                tickers=tickers_list,
+                weights=weights_list,
+                portfolio_value=args.value,
+                lookback_years=args.lookback_years,
+                corr_rho=args.rho,
+            )
+            result = run_portfolio_risk(spec, thread_id=args.thread_id)
+            review = evaluate_policy(result)
+            display_portfolio_tables(result, review)
+            return
+        except (DataError, ValueError) as exc:
+            console.print(f"[bold red]Portfolio risk error:[/bold red] {exc}")
+            sys.exit(1)
+        finally:
+            flush_traces()
 
     if args.list_threads:
         from src.checkpoint import get_checkpointer
