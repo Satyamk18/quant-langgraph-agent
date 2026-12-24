@@ -1,0 +1,286 @@
+"""Market data fetching, hashed CSV caching, cleaning, and simple-return computation."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import tempfile
+import time
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Optional, Sequence
+
+import pandas as pd
+
+from .schemas import validate_ticker_symbol
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CACHE_DIR = os.path.join("data", "price_cache")
+
+
+class DataError(Exception):
+    """Raised when market data cannot be fetched, loaded, or validated."""
+
+
+def validate_ticker(s: str) -> str:
+    """Validates and normalizes a single ticker symbol."""
+    return validate_ticker_symbol(s)
+
+
+def resolve_window(lookback_years: int, today: Optional[date] = None) -> tuple[str, str]:
+    """Resolves inclusive ``(start, end)`` ISO dates for a lookback window in years."""
+    if lookback_years < 1 or lookback_years > 15:
+        raise ValueError(f"lookback_years must be between 1 and 15, got {lookback_years}.")
+    end_dt = today or date.today()
+    try:
+        start_dt = end_dt.replace(year=end_dt.year - lookback_years)
+    except ValueError:
+        # Handle Feb 29 on leap years
+        start_dt = end_dt.replace(year=end_dt.year - lookback_years, day=28)
+    return start_dt.isoformat(), end_dt.isoformat()
+
+
+def _cache_file_path(ticker: str, start: str, end: str, cache_dir: str | Path) -> Path:
+    digest = hashlib.sha256(f"{ticker}|{start}|{end}".encode("utf-8")).hexdigest()[:24]
+    return Path(cache_dir) / f"{digest}.csv"
+
+
+def _is_cache_fresh(path: Path, end: str, ttl_hours: float, offline: bool) -> bool:
+    if not path.exists():
+        return False
+    if offline:
+        return True
+    end_dt = date.fromisoformat(end)
+    if (date.today() - end_dt).days > 2:
+        return True
+    age_hours = (time.time() - path.stat().st_mtime) / 3600.0
+    return age_hours <= ttl_hours
+
+
+def _atomic_write_series_csv(series: pd.Series, target_path: Path) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=str(target_path.parent),
+            prefix=".tmp_price_",
+            suffix=".csv",
+            delete=False,
+        ) as tmp:
+            tmp_path = tmp.name
+            series.to_frame(name="price").to_csv(tmp)
+        os.replace(tmp_path, target_path)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _read_cached_series(path: Path, ticker: str) -> pd.Series:
+    df = pd.read_csv(path, index_col=0, parse_dates=True)
+    if df.empty:
+        raise DataError(f"Cached price file for {ticker} is empty.")
+    col = "price" if "price" in df.columns else df.columns[0]
+    s = pd.to_numeric(df[col], errors="coerce").dropna()
+    s.index = pd.to_datetime(s.index)
+    if getattr(s.index, "tz", None) is not None:
+        s.index = s.index.tz_localize(None)
+    s.index.name = "Date"
+    s.name = ticker
+    return s
+
+
+def _extract_price_frame(raw: pd.DataFrame, tickers: Sequence[str]) -> pd.DataFrame:
+    """Extract adjusted close (or close) prices for ``tickers`` from yfinance output."""
+    if raw is None or raw.empty:
+        raise DataError("Downloaded DataFrame is empty.")
+
+    if isinstance(raw.columns, pd.MultiIndex):
+        level0 = raw.columns.get_level_values(0)
+        level1 = raw.columns.get_level_values(1)
+
+        for field in ("Adj Close", "Close"):
+            if field in level0:
+                prices = raw[field].copy()
+                break
+        else:
+            for field in ("Adj Close", "Close"):
+                if field in level1:
+                    prices = raw.xs(field, axis=1, level=1).copy()
+                    break
+            else:
+                raise DataError(
+                    "Neither 'Adj Close' nor 'Close' column found in downloaded data."
+                )
+    else:
+        if "Adj Close" in raw.columns and len(tickers) == 1:
+            prices = raw[["Adj Close"]].rename(columns={"Adj Close": tickers[0]}).copy()
+        elif "Close" in raw.columns and len(tickers) == 1:
+            prices = raw[["Close"]].rename(columns={"Close": tickers[0]}).copy()
+        elif all(t in raw.columns for t in tickers):
+            prices = raw[list(tickers)].copy()
+        else:
+            raise DataError(
+                f"Expected ticker columns {list(tickers)} or 'Adj Close'/'Close', "
+                f"got {list(raw.columns)}."
+            )
+
+    missing = [t for t in tickers if t not in prices.columns]
+    if missing:
+        raise DataError(f"Missing required ticker(s) in data: {', '.join(missing)}.")
+
+    return prices[list(tickers)].copy()
+
+
+def clean_prices(prices: pd.DataFrame, tickers: Sequence[str]) -> pd.DataFrame:
+    """Clean and validate an aligned price DataFrame."""
+    if prices is None or prices.empty:
+        raise DataError("Price DataFrame is empty.")
+
+    missing = [t for t in tickers if t not in prices.columns]
+    if missing:
+        raise DataError(f"Missing required ticker(s): {', '.join(missing)}.")
+
+    df = prices[list(tickers)].copy()
+    df.index = pd.to_datetime(df.index)
+    if getattr(df.index, "tz", None) is not None:
+        df.index = df.index.tz_localize(None)
+    df.index.name = "Date"
+
+    df = df.sort_index()
+    dup_count = int(df.index.duplicated(keep="last").sum())
+    if dup_count > 0:
+        logger.warning("Dropped %d duplicate date row(s).", dup_count)
+        df = df[~df.index.duplicated(keep="last")]
+
+    df = df.apply(pd.to_numeric, errors="coerce")
+    nan_rows = int(df.isna().any(axis=1).sum())
+    if nan_rows > 0:
+        logger.info("Dropped %d row(s) containing NaN prices.", nan_rows)
+        df = df.dropna(how="any")
+
+    if len(df) < 2:
+        raise DataError(
+            f"At least 2 valid price rows are required to compute returns, got {len(df)}."
+        )
+
+    if (df <= 0).any().any():
+        bad_cols = [col for col in df.columns if (df[col] <= 0).any()]
+        raise DataError(
+            f"Non-positive prices detected for ticker(s): {', '.join(bad_cols)}."
+        )
+
+    return df
+
+
+def fetch_price_history(
+    tickers: Sequence[str],
+    start: str,
+    end: str,
+    *,
+    cache_dir: str | Path = DEFAULT_CACHE_DIR,
+    offline: Optional[bool] = None,
+    ttl_hours: float = 12.0,
+) -> tuple[pd.DataFrame, str]:
+    """Fetch daily adjusted close prices with hashed per-ticker CSV caching."""
+    norm_tickers = [validate_ticker(t) for t in tickers]
+    is_offline = (
+        offline
+        if offline is not None
+        else os.getenv("ALPHA_OFFLINE", "0").strip().lower() in ("1", "true", "yes")
+    )
+
+    cached_series: dict[str, pd.Series] = {}
+    misses: list[str] = []
+
+    for t in norm_tickers:
+        cpath = _cache_file_path(t, start, end, cache_dir)
+        if _is_cache_fresh(cpath, end, ttl_hours, is_offline):
+            try:
+                s = _read_cached_series(cpath, t)
+                if not s.empty:
+                    cached_series[t] = s
+                    continue
+            except Exception as exc:
+                logger.warning("Ignoring unreadable cache for %s: %s", t, exc)
+        misses.append(t)
+
+    if misses and is_offline:
+        raise DataError(
+            f"Offline mode: no cached prices for {', '.join(misses)}. "
+            "Internet access is required once to populate the price cache."
+        )
+
+    if misses:
+        end_exclusive = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+        try:
+            import yfinance as yf
+
+            raw = yf.download(
+                misses,
+                start=start,
+                end=end_exclusive,
+                auto_adjust=True,
+                progress=False,
+            )
+            extracted = _extract_price_frame(raw, misses)
+        except DataError:
+            raise
+        except Exception as exc:
+            raise DataError(
+                f"Failed to download prices for {', '.join(misses)} from Yahoo Finance: {exc}. "
+                "Internet access is required once or pre-seed the local cache."
+            ) from exc
+
+        for t in misses:
+            s = pd.to_numeric(extracted[t], errors="coerce").dropna()
+            if s.empty:
+                raise DataError(f"No price data returned for ticker '{t}'.")
+            s.index = pd.to_datetime(s.index)
+            if getattr(s.index, "tz", None) is not None:
+                s.index = s.index.tz_localize(None)
+            s.index.name = "Date"
+            s.name = t
+            _atomic_write_series_csv(s, _cache_file_path(t, start, end, cache_dir))
+            cached_series[t] = s
+
+    max_len = max(len(s) for s in cached_series.values())
+    joined = pd.concat([cached_series[t] for t in norm_tickers], axis=1, join="inner")
+    cleaned = clean_prices(joined, norm_tickers)
+
+    if max_len > 0 and len(cleaned) < 0.9 * max_len:
+        cleaned.attrs["shortened_note"] = (
+            f"Inner join aligned sample to {len(cleaned)} common trading days "
+            f"(shortest overlapping history; longest single series had {max_len} days)"
+        )
+
+    if len(cached_series) == len(misses):
+        source = "Yahoo Finance (live)"
+    elif not misses:
+        source = "Local cache"
+    else:
+        source = "Mixed (cache + live)"
+
+    return cleaned, source
+
+
+def compute_returns(prices: pd.DataFrame) -> pd.DataFrame:
+    """Compute daily simple percentage returns and enforce the >= 100 returns floor."""
+    if prices is None or len(prices) < 2:
+        raise DataError("At least 2 price rows are required to compute returns.")
+    returns = prices.pct_change().dropna(how="any")
+    if returns.empty:
+        raise DataError("Computed returns DataFrame is empty.")
+    if len(returns) < 100:
+        raise DataError(
+            f"At least 100 aligned daily returns are required for reliable VaR estimation, got {len(returns)}."
+        )
+    return returns
