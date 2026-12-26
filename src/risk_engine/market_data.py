@@ -220,6 +220,28 @@ def _read_cached_series(path: Path, ticker: str, *, touch_mtime: bool = True) ->
         s.index = s.index.tz_localize(None)
     s.index.name = "Date"
     s.name = ticker
+    if s.empty:
+        raise DataError(f"Cached price file for {ticker} has no valid numeric rows.")
+
+    # F3: Never trust an intraday bar dated today if read before 16:30 NY OR written before 16:30 NY.
+    ny = ZoneInfo("America/New_York")
+    close_buffer = dt_time(16, 30)
+    now_ny = _now_ny().astimezone(ny)
+    last_date = s.index.max().date()
+    if last_date == now_ny.date():
+        file_mtime_ny = datetime.fromtimestamp(path.stat().st_mtime, tz=ny)
+        written_before_close = (
+            file_mtime_ny.date() == last_date
+            and file_mtime_ny.timetz().replace(tzinfo=None) < close_buffer
+        )
+        if now_ny.timetz().replace(tzinfo=None) < close_buffer or written_before_close:
+            logger.info("Dropping potentially incomplete cached bar for %s on %s.", ticker, last_date)
+            s = s[s.index.date < last_date]
+            if s.empty:
+                raise DataError(
+                    f"No completed daily trading sessions remain in cache for {ticker} after dropping {last_date}."
+                )
+
     if touch_mtime:
         try:
             os.utime(path)

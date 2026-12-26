@@ -285,3 +285,59 @@ def test_e3_drop_incomplete_session_and_cache_hygiene(tmp_path) -> None:
         options=RiskRunOptions(mc_simulations=2_000, backtest_window=50),
     )
     assert res["meta"]["as_of"] == "2024-12-30"
+
+
+# ==================== F3: INCOMPLETE SESSION ON CACHE READ ====================
+
+def test_f3_incomplete_session_filtered_on_cache_read(tmp_path) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from src.risk_engine import market_data as md
+    from src.risk_engine.market_data import _atomic_write_series_csv, _read_cached_series
+
+    ny = ZoneInfo("America/New_York")
+    dates = pd.bdate_range("2024-07-01", "2024-12-31")
+    series = pd.Series(np.linspace(100, 150, len(dates)), index=dates, name="AAPL")
+    series.index.name = "Date"
+    cpath = tmp_path / "cached_aapl.csv"
+
+    # 1. Last row is today, read at 10:00 NY -> row dropped
+    _atomic_write_series_csv(series, cpath)
+    ts_1705 = datetime(2024, 12, 31, 17, 5, tzinfo=ny).timestamp()
+    os.utime(cpath, (ts_1705, ts_1705))
+    with patch.object(md, "_now_ny", return_value=datetime(2024, 12, 31, 10, 0, tzinfo=ny)):
+        s_morning = _read_cached_series(cpath, "AAPL", touch_mtime=False)
+    assert pd.Timestamp("2024-12-31") not in s_morning.index
+    assert s_morning.index.max() == pd.Timestamp("2024-12-30")
+
+    # 2. Read at 17:00 NY with file modified at 17:05 NY -> row kept
+    os.utime(cpath, (ts_1705, ts_1705))
+    with patch.object(md, "_now_ny", return_value=datetime(2024, 12, 31, 17, 0, tzinfo=ny)):
+        s_after_fresh = _read_cached_series(cpath, "AAPL", touch_mtime=False)
+    assert s_after_fresh.index.max() == pd.Timestamp("2024-12-31")
+
+    # 3. Read at 17:00 NY with file modified at 10:00 NY -> partial bar dropped!
+    ts_1000 = datetime(2024, 12, 31, 10, 0, tzinfo=ny).timestamp()
+    os.utime(cpath, (ts_1000, ts_1000))
+    with patch.object(md, "_now_ny", return_value=datetime(2024, 12, 31, 17, 0, tzinfo=ny)):
+        s_after_stale = _read_cached_series(cpath, "AAPL", touch_mtime=False)
+    assert pd.Timestamp("2024-12-31") not in s_after_stale.index
+    assert s_after_stale.index.max() == pd.Timestamp("2024-12-30")
+
+    # 4. Cache whose last row is yesterday is untouched
+    yest_series = series.loc[:"2024-12-30"]
+    cpath_y = tmp_path / "cached_yest.csv"
+    _atomic_write_series_csv(yest_series, cpath_y)
+    os.utime(cpath_y, (ts_1000, ts_1000))
+    with patch.object(md, "_now_ny", return_value=datetime(2024, 12, 31, 10, 0, tzinfo=ny)):
+        s_yest = _read_cached_series(cpath_y, "AAPL", touch_mtime=False)
+    assert s_yest.index.max() == pd.Timestamp("2024-12-30")
+
+    # 5. Only today's row in cache with pre-close mtime -> DataError
+    only_today_path = tmp_path / "only_today.csv"
+    _atomic_write_series_csv(series.loc[["2024-12-31"]], only_today_path)
+    os.utime(only_today_path, (ts_1000, ts_1000))
+    with patch.object(md, "_now_ny", return_value=datetime(2024, 12, 31, 17, 0, tzinfo=ny)):
+        with pytest.raises(DataError):
+            _read_cached_series(only_today_path, "AAPL", touch_mtime=False)
