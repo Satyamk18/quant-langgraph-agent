@@ -1,0 +1,1 @@
+The rolling 250-day backtest across {{n_returns}} daily returns from {{data_start}} to {{data_end}} evaluated {{bt_95_tested}} out-of-sample days. At 95% confidence, {{bt_95_breaches}} breaches occurred ({{bt_95_rate_pct}} versus {{bt_95_expected_pct}} expected), giving a Kupiec p-value of {{bt_95_kupiec_p}} and Christoffersen independence p-value of {{bt_95_ind_p}}.

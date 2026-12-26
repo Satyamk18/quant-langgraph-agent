@@ -1,0 +1,1 @@
+Parametric 95% VaR is {{var_95_parametric}} against {{var_95_historical}} historical and {{var_95_monte_carlo}} via Monte Carlo. Positive historical drift lowers the Monte Carlo estimate because it incorporates the sample mean, whereas Parametric VaR omits mean drift. VaR is a quantile threshold, not a worst-case loss.

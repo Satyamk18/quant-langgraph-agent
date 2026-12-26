@@ -1,0 +1,1 @@
+Tail severity is captured by Expected Shortfall: at 95% confidence, Historical ES stands at {{es_95_historical}} versus Parametric ES of {{es_95_parametric}}. At 99% confidence, Historical ES climbs to {{es_99_historical}} relative to Parametric ES of {{es_99_parametric}}.

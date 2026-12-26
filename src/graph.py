@@ -29,7 +29,7 @@ from src.prompts import (
 )
 from src.risk_engine.formatting import (
     build_facts_block,
-    check_narrative_grounding,
+    ground_narrative,
     render_deterministic_tables,
     render_template_report,
 )
@@ -941,11 +941,12 @@ def synthesize_portfolio_report_node(
             config=config,
         )
         candidate = extract_text_content(response.content)
-        if check_narrative_grounding(candidate, result, review):
-            commentary = f"\n\n#### Qualitative CRO Commentary\n{candidate}"
+        grounded = ground_narrative(candidate, result, review)
+        if grounded is not None:
+            commentary = f"\n\n#### Qualitative CRO Commentary\n{grounded}"
         else:
             _logger.warning(
-                "LLM portfolio narrative failed strict grounding check; using verified deterministic template.",
+                "LLM portfolio narrative failed strict slot-based grounding check; using verified deterministic template.",
                 extra={"node": "synthesize_portfolio_report"},
             )
     except Exception as exc:

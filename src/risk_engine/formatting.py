@@ -404,6 +404,146 @@ def _check_clause_label_binding(clause: str, amount: float, result: dict[str, An
     return False
 
 
+_SLOT_TOKEN_RE = re.compile(r"\{\{([^}]*)\}\}")
+_VALID_SLOT_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_SMALL_INT_WORDS: dict[int, str] = {
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+}
+_BANNED_NUMBER_WORDS_RE = re.compile(
+    r"\b("
+    r"zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|thousand|million|billion|dozen|once|twice|thrice|"
+    r"percent|pct"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _check_slot_misbinding(sentence: str) -> bool:
+    """Rejects sentences naming only 95% or only 99% while using a slot from the other level."""
+    has_95 = bool(re.search(r"(?<!\d)95%", sentence))
+    has_99 = bool(re.search(r"(?<!\d)99%", sentence))
+    if has_95 == has_99:
+        return True
+    slot_names = [m.group(1).strip() for m in _SLOT_TOKEN_RE.finditer(sentence)]
+    if has_95 and any("_99_" in s for s in slot_names):
+        return False
+    if has_99 and any("_95_" in s for s in slot_names):
+        return False
+    return True
+
+
+def ground_narrative(
+    candidate: str,
+    result: dict[str, Any],
+    review: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
+    """Fail-closed slot-based validator.
+
+    The LLM writes prose referencing figures exclusively via `{{slot_name}}` placeholders
+    from `build_slot_table`. Any unknown slot, unmasked digit, number word, `"percent"`/`"pct"`,
+    or confidence-level slot misbinding rejects the narrative and returns `None`.
+    """
+    if not candidate or not candidate.strip():
+        return None
+
+    slots = build_slot_table(result, review)
+    meta = result.get("meta") or {}
+    bt = result.get("backtest") or {}
+
+    # 1. Validate every {{...}} placeholder exists in the authoritative slot table.
+    raw_slots = list(_SLOT_TOKEN_RE.finditer(candidate))
+    for m in raw_slots:
+        name = m.group(1).strip()
+        if not _VALID_SLOT_NAME_RE.match(name) or name not in slots:
+            return None
+    # Reject stray unmatched braces (e.g. unclosed "{{" or orphan "}}").
+    without_valid_slots = _SLOT_TOKEN_RE.sub(" __SLOT__ ", candidate)
+    if "{" in without_valid_slots or "}" in without_valid_slots:
+        return None
+
+    # 2. Mask allowed material in a working copy.
+    masked = without_valid_slots
+    masked = re.sub(r"(?<!\d)(?:95|99)%", " __CONF__ ", masked)
+    masked = re.sub(r"\b1-day\b", " __HORIZON__ ", masked, flags=re.IGNORECASE)
+
+    bt_window = bt.get("window", meta.get("backtest_window"))
+    if bt_window is not None:
+        masked = re.sub(rf"\b{int(bt_window)}-day\b", " __WINDOW__ ", masked, flags=re.IGNORECASE)
+    lookback = meta.get("lookback_years")
+    if lookback is not None:
+        masked = re.sub(rf"\b{int(lookback)}-year\b", " __LOOKBACK__ ", masked, flags=re.IGNORECASE)
+
+    for sc in result.get("scenarios") or []:
+        sc_name = sc.get("name")
+        if sc_name:
+            masked = re.sub(re.escape(str(sc_name)), " __SCENARIO__ ", masked, flags=re.IGNORECASE)
+
+    for ticker in meta.get("tickers") or []:
+        if ticker:
+            masked = re.sub(rf"\b{re.escape(str(ticker))}\b", " __TICKER__ ", masked)
+
+    # Structural phrases derived strictly from the real counts in `result`.
+    var_d = result.get("var") or {}
+    if var_d:
+        first_row = next(iter(var_d.values()))
+        if all(k in first_row for k in ("historical", "parametric", "monte_carlo")):
+            masked = re.sub(r"\bthree methods\b", " __METHODS__ ", masked, flags=re.IGNORECASE)
+    if len(var_d) == 2:
+        masked = re.sub(r"\btwo confidence levels\b", " __CONFS__ ", masked, flags=re.IGNORECASE)
+
+    n_assets = len(meta.get("tickers") or [])
+    if n_assets in _SMALL_INT_WORDS:
+        n_word = _SMALL_INT_WORDS[n_assets]
+        masked = re.sub(
+            rf"\b{n_word}\s+(?:holdings|stocks|assets|tickers)\b",
+            " __ASSETS__ ",
+            masked,
+            flags=re.IGNORECASE,
+        )
+
+    n_scenarios = len(result.get("scenarios") or [])
+    if n_scenarios in _SMALL_INT_WORDS:
+        s_word = _SMALL_INT_WORDS[n_scenarios]
+        masked = re.sub(
+            rf"\b{s_word}\s+scenarios?\b",
+            " __SCENARIOS__ ",
+            masked,
+            flags=re.IGNORECASE,
+        )
+
+    # 3. Reject any remaining digit, number word, or "percent"/"pct".
+    if re.search(r"\d", masked):
+        return None
+    if _BANNED_NUMBER_WORDS_RE.search(masked):
+        return None
+
+    # 4. Misbinding guard: reject _95_/_99_ slot mismatches inside single-level sentences.
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", candidate):
+        if not _check_slot_misbinding(sentence):
+            return None
+
+    # 5. Substitute every slot with its verified formatted value.
+    substituted = _SLOT_TOKEN_RE.sub(lambda m: slots[m.group(1).strip()], candidate)
+
+    # 6. Second gate (defence in depth).
+    if not check_narrative_grounding(substituted, result, review):
+        return None
+
+    return substituted
+
+
 def check_narrative_grounding(
     narrative: str,
     result: dict[str, Any],
@@ -435,6 +575,13 @@ def check_narrative_grounding(
             if not _matches_any(val, allowed_usd, abs_tol=1.0, rel_tol=0.001):
                 return False
             prefix = sentence[max(0, match.start() - 48) : match.start()]
+            # If an earlier dollar figure appears in prefix and this is NOT a "from $X to $Y"
+            # correlation-spike transition, trim prefix to start after that earlier figure so
+            # labels like "Parametric 95% VaR is $28,265 against $26,595 historical" don't bleed.
+            if not re.search(r"\bfrom\s+\$[\d,.]+[kKmM]?\s+to\s*$", prefix, re.IGNORECASE):
+                prev_dollars = list(_DOLLAR_RE.finditer(prefix))
+                if prev_dollars:
+                    prefix = prefix[prev_dollars[-1].end() :]
             if not _check_clause_label_binding(prefix, val, result):
                 return False
 

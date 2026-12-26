@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -22,7 +23,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import src.graph as graph_mod
 from evals.dataset import PORTFOLIO_RISK_SCENARIOS
-from src.risk_engine.schemas import RiskRunOptions
+from src.risk_engine.formatting import ground_narrative
+from src.risk_engine.policy import evaluate_policy
+from src.risk_engine.schemas import PortfolioSpec, RiskRunOptions
 from src.risk_engine.service import analyze_portfolio
 from tests.risk_engine.conftest import FIXTURE_PRICES_PATH
 
@@ -152,11 +155,44 @@ def run_offline_portfolio_eval() -> dict:
             "template_fallback": used_template_fallback,
         })
 
+    # Slot-based grounding audit over the committed accept corpus and known leak cases.
+    golden_spec = PortfolioSpec(tickers=["AAPL", "GOOGL", "MSFT"], weights=[0.40, 0.35, 0.25])
+    golden_res = analyze_portfolio(golden_spec, prices=prices, options=opts, data_source="Fixture")
+    golden_rev = evaluate_policy(golden_res)
+
+    corpus_dir = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "narratives"
+    accept_files = sorted(corpus_dir.glob("accept_*.txt"))
+    accept_fallbacks = sum(
+        1 for f in accept_files if ground_narrative(f.read_text(encoding="utf-8"), golden_res, golden_rev) is None
+    )
+    leak_cases = [
+        "The 95% VaR was exceeded 40 times.",
+        "On 40 occasions the loss exceeded the 95% VaR.",
+        "The 95% breach rate was about 3 percent.",
+        "Historical 99% VaR is about twelve thousand dollars.",
+        "Average pairwise correlation is 0.95.",
+        "The analysis uses 800 data points.",
+        "Monte Carlo used 10,000 simulations.",
+        "The 95% parametric VaR is {{var_99_parametric}}.",
+        "The 95% VaR is {{var_95_unknown}}.",
+    ]
+    leak_fallbacks = sum(1 for t in leak_cases if ground_narrative(t, golden_res, golden_rev) is None)
+
     grounding_fallbacks = sum(1 for r in results if r.get("template_fallback"))
     return {
         "total": len(results),
         "passed": passed,
         "grounding_fallbacks": grounding_fallbacks,
+        "accept_corpus": {
+            "total": len(accept_files),
+            "fallbacks": accept_fallbacks,
+            "fallback_rate": (accept_fallbacks / len(accept_files)) if accept_files else 0.0,
+        },
+        "leak_cases": {
+            "total": len(leak_cases),
+            "fallbacks": leak_fallbacks,
+            "fallback_rate": leak_fallbacks / len(leak_cases),
+        },
         "results": results,
     }
 

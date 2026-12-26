@@ -1,0 +1,1 @@
+Across the three methods at 99% confidence, Historical VaR reaches {{var_99_historical}}, exceeding Parametric VaR of {{var_99_parametric}} and Monte Carlo VaR of {{var_99_monte_carlo}}. Normal assumptions understate fat-tail equity losses observed during stressed market regimes.

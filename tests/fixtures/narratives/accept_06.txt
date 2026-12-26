@@ -1,0 +1,1 @@
+At the 99% confidence level, raising pairwise correlation to {{spike_rho}} lifts Parametric VaR from {{spike_baseline_var_99}} to {{spike_stressed_var_99}} ({{spike_increase_pct_99}}). Diversification benefits among AAPL, GOOGL, and MSFT erode rapidly during correlated selloffs.

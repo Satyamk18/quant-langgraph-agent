@@ -1,0 +1,1 @@
+Breach counts vary substantially across market regimes: at 99% confidence, {{bt_99_breaches_2022}} breaches clustered during the drawdown year while calm years saw far fewer exceedances. Volatility spikes compress diversification and expose limitations of static historical windows.

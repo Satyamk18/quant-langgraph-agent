@@ -1,0 +1,1 @@
+At 99% confidence, the backtest recorded {{bt_99_breaches}} breaches ({{bt_99_rate_pct}} versus {{bt_99_expected_pct}} expected), yielding a Kupiec p-value of {{bt_99_kupiec_p}} and conditional coverage p-value of {{bt_99_cc_p}}. Kupiec power at 99% depends heavily on sample length, and rolling tail estimation over a 250-day window is inherently noisy.

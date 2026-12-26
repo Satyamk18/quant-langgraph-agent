@@ -94,7 +94,10 @@ def _fixture_runner(prices: pd.DataFrame):
 def test_portfolio_graph_valid_path_and_grounded_narrative(monkeypatch, tmp_path):
     prices = pd.read_csv(FIXTURE_PRICES_PATH, index_col=0, parse_dates=True)
     extraction = '{"tickers": ["AAPL", "GOOGL", "MSFT"], "weights": [0.4, 0.35, 0.25], "portfolio_value": 1000000}'
-    grounded_report = "Portfolio of $1,000,000 shows parametric 95% VaR of $28,265. VaR is not a worst-case loss."
+    grounded_report = (
+        "Portfolio of {{portfolio_value}} shows parametric 95% VaR of {{var_95_parametric}}. "
+        "VaR is not a worst-case loss."
+    )
 
     monkeypatch.setattr(graph_mod, "get_llm", lambda temperature=0.0: _RouterStubLLM(extraction, grounded_report))
     monkeypatch.setattr(graph_mod, "run_portfolio_risk", _fixture_runner(prices))
@@ -114,7 +117,27 @@ def test_portfolio_graph_valid_path_and_grounded_narrative(monkeypatch, tmp_path
         assert "zero mean" in out["final_report"].lower()
         assert "equal or fall below baseline" in out["final_report"].lower()
         assert "$28,265" in out["final_report"]
+        assert "{{" not in out["final_report"]
         assert "deterministic template" not in out["final_report"].lower()
+    finally:
+        saver.close()
+
+
+def test_a2_graph_rejects_leaked_number_with_template_fallback(monkeypatch, tmp_path):
+    prices = pd.read_csv(FIXTURE_PRICES_PATH, index_col=0, parse_dates=True)
+    extraction = '{"tickers": ["AAPL", "GOOGL", "MSFT"], "weights": [0.4, 0.35, 0.25], "portfolio_value": 1000000}'
+    leaked_report = "The 95% VaR was exceeded 40 times during the sample."
+
+    monkeypatch.setattr(graph_mod, "get_llm", lambda temperature=0.0: _RouterStubLLM(extraction, leaked_report))
+    monkeypatch.setattr(graph_mod, "run_portfolio_risk", _fixture_runner(prices))
+
+    saver = SqliteCheckpointSaver(db_path=str(tmp_path / "leak.sqlite"))
+    g = graph_mod.build_alpha_graph(checkpointer=saver)
+    cfg, _ = graph_mod.build_run_config(thread_id="pf-leak-1")
+    try:
+        out = g.invoke(_initial_state("VaR and stress test for 40% AAPL, 35% GOOGL, 25% MSFT"), config=cfg)
+        assert "verified deterministic template" in out["final_report"].lower()
+        assert "40 times" not in out["final_report"]
     finally:
         saver.close()
 

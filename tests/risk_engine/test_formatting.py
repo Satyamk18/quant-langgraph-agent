@@ -124,3 +124,82 @@ def test_a1_slot_table_facts_block_and_prompt(golden_result_and_review: tuple[di
     # Prompt instructs slot-only numbers
     assert "{{slot_name}}" in PORTFOLIO_REPORT_PROMPT
     assert "never type a digit" in PORTFOLIO_REPORT_PROMPT.lower()
+
+
+# ==================== A2: SLOT-BASED NARRATIVE GROUNDING ====================
+
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "The 95% VaR was exceeded 40 times.",
+        "On 40 occasions the loss exceeded the 95% VaR.",
+        "The 95% breach rate was about 3 percent.",
+        "Historical 99% VaR is about twelve thousand dollars.",
+        "Average pairwise correlation is 0.95.",
+        "The analysis uses 800 data points.",
+        "Monte Carlo used 10,000 simulations.",
+        "There were only forty breaches at 95%.",
+        "In 2022 there were 2 breaches.",
+        "The 95% parametric VaR is {{var_99_parametric}}.",
+        "The 95% VaR is {{var_95_unknown}}.",
+        "The 95% backtest recorded {{bt_95_breaches}} breaches, twice the expected number.",
+        "Estimated loss was 5k in tail events.",
+        "The analysis uses 3 pct buffer.",
+    ],
+)
+def test_a2_ground_narrative_rejects_leaks(
+    golden_result_and_review: tuple[dict, dict], leak: str
+) -> None:
+    from src.risk_engine.formatting import ground_narrative
+
+    result, review = golden_result_and_review
+    assert ground_narrative(leak, result, review) is None
+
+
+def test_a2_ground_narrative_substitutes_exact_values(
+    golden_result_and_review: tuple[dict, dict],
+) -> None:
+    from src.risk_engine.formatting import ground_narrative
+
+    result, review = golden_result_and_review
+    out = ground_narrative(
+        "Parametric 95% VaR is {{var_95_parametric}} against {{var_95_historical}} historical.",
+        result,
+        review,
+    )
+    assert out is not None
+    assert "$28,265" in out
+    assert "$26,595" in out
+    assert "{{" not in out
+
+
+def test_a2_accept_corpus_and_random_mutation_property(
+    golden_result_and_review: tuple[dict, dict],
+) -> None:
+    import random
+    from pathlib import Path
+
+    from src.risk_engine.formatting import ground_narrative
+
+    result, review = golden_result_and_review
+    corpus_dir = Path(__file__).resolve().parent.parent / "fixtures" / "narratives"
+    files = sorted(corpus_dir.glob("accept_*.txt"))
+    assert len(files) >= 10
+
+    rng = random.Random(42)
+    injections = ["7", "42", "3", "twelve", "forty", "hundred", "thousand", "twice", "dozen", "percent"]
+
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        grounded = ground_narrative(text, result, review)
+        assert grounded is not None, f"Accept fixture failed: {f.name}\n{text}"
+        assert "{{" not in grounded
+
+        words = text.split()
+        for _ in range(5):
+            idx = rng.randint(0, len(words))
+            tok = rng.choice(injections)
+            mutated = " ".join(words[:idx] + [tok] + words[idx:])
+            assert ground_narrative(mutated, result, review) is None, (
+                f"Mutation {tok!r} at {idx} in {f.name} was not rejected:\n{mutated}"
+            )
