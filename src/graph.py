@@ -128,6 +128,11 @@ _PORTFOLIO_STOP_WORDS = {
     "THOUSAND", "BILLION", "DOLLAR", "DOLLARS", "EQUITY", "EQUITIES", "SHARES",
 }
 
+_PAIRED_TICKER_DENYLIST = {
+    "VAR", "CVAR", "ES", "CI", "CONF", "CONFIDENCE",
+    "PERCENTILE", "QUANTILE", "TAIL", "LEVEL",
+}
+
 _CONFIDENCE_PCT_FOLLOW_RE = re.compile(
     r"^\s*(?:confidence|conf\.?|var|c?var|es|expected shortfall|percentile|quantile|tail|interval|ci)\b",
     re.IGNORECASE,
@@ -687,7 +692,7 @@ def _regex_extract_portfolio(query: str) -> Dict[str, Any]:
     # Case-sensitive ticker capture so lowercase words like 'confidence' are never matched
     for m in re.finditer(r"(\d+(?:\.\d+)?)\s*%\s*([A-Z][A-Z0-9.\-]{0,9})(?![A-Za-z0-9])", query):
         w_str, t_raw = m.group(1), m.group(2)
-        if t_raw in _PORTFOLIO_STOP_WORDS or not t_raw.isupper():
+        if t_raw in _PAIRED_TICKER_DENYLIST or not t_raw.isupper():
             continue
         # Reject if the text after the % clearly marks it as a confidence level
         after_pct = query[m.start(2) :]
@@ -705,7 +710,7 @@ def _regex_extract_portfolio(query: str) -> Dict[str, Any]:
     if not tickers:
         for m in re.finditer(r"\b([A-Z][A-Z0-9.\-]{0,9})\s+(\d+(?:\.\d+)?)\s*%", query):
             t_raw, w_str = m.group(1), m.group(2)
-            if t_raw in _PORTFOLIO_STOP_WORDS or not t_raw.isupper():
+            if t_raw in _PAIRED_TICKER_DENYLIST or not t_raw.isupper():
                 continue
             try:
                 sym = validate_ticker_symbol(t_raw)

@@ -410,3 +410,29 @@ def test_t1_ticker_grounding_case_and_stopwords(monkeypatch, query, llm_tickers,
     else:
         assert out.get("portfolio_error") is not None, f"Expected reject for {query!r} with {llm_tickers}"
         assert expected_missing in out["portfolio_error"]
+
+
+# ==================== T4: REGEX FALLBACK PAIRED TICKERS ====================
+
+@pytest.mark.parametrize(
+    "query,expected_tickers,expected_weights",
+    [
+        ("VaR for 40% NOW and 60% AAPL", ["NOW", "AAPL"], [0.4, 0.6]),
+        ("VaR at 95% CONFIDENCE for 40% AAPL and 60% MSFT", ["AAPL", "MSFT"], [0.4, 0.6]),
+        ("COMPUTE VAR FOR AAPL AND MSFT IF I HOLD THEM", ["AAPL", "MSFT"], None),
+        ("VaR at 99% VAR for 50% AAPL and 50% MSFT", ["AAPL", "MSFT"], [0.5, 0.5]),
+    ],
+)
+def test_t4_regex_fallback_paired_tickers(monkeypatch, query, expected_tickers, expected_weights):
+    class _FailingLLM:
+        def invoke(self, *args, **kwargs):
+            raise RuntimeError("LLM unavailable")
+
+    monkeypatch.setattr(graph_mod, "get_llm", lambda temperature=0.0: _FailingLLM())
+    out = graph_mod.parse_portfolio_node({"query": query})
+    assert out.get("portfolio_error") is None, f"Unexpected error: {out.get('portfolio_error')}"
+    assert out["portfolio_spec"]["tickers"] == expected_tickers
+    if expected_weights is None:
+        assert out["portfolio_spec"]["weights"] is None
+    else:
+        assert out["portfolio_spec"]["weights"] == pytest.approx(expected_weights)
