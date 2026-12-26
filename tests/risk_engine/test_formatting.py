@@ -74,3 +74,53 @@ def test_t2_numeric_grounding_checks(
 ):
     result, review = golden_result_and_review
     assert check_narrative_grounding(narrative, result, review) is expected
+
+
+def test_a1_slot_table_facts_block_and_prompt(golden_result_and_review: tuple[dict, dict]) -> None:
+    from src.prompts import PORTFOLIO_REPORT_PROMPT
+    from src.risk_engine.formatting import build_facts_block, build_slot_table
+
+    result, review = golden_result_and_review
+    slots = build_slot_table(result, review)
+
+    assert slots["portfolio_value"] == "$1,000,000"
+    assert slots["var_95_parametric"] == "$28,265"
+    assert slots["var_95_historical"] == "$26,595"
+    assert slots["var_99_historical"] == "$44,694"
+    assert slots["es_99_historical"] == "$61,539"
+    assert slots["scenario_1_name"] == "2008-style equity shock"
+    assert slots["scenario_1_pnl"] == "-$71,500"
+    assert slots["scenario_1_pnl_pct"] == "-7.15%"
+    assert slots["spike_rho"] == "0.85"
+    assert slots["spike_baseline_avg_corr"] == "0.70"
+    assert slots["spike_stressed_var_95"] == "$30,025"
+    assert slots["spike_increase_pct_95"] == "6.23%"
+    assert slots["bt_95_breaches"] == "72"
+    assert slots["bt_95_tested"] == "1,259"
+    assert slots["bt_95_rate_pct"] == "5.72%"
+    assert slots["bt_95_expected_pct"] == "5.00%"
+    assert slots["bt_95_kupiec_p"] == "0.252"
+    assert slots["bt_99_breaches_2022"] == "13"
+    assert slots["n_returns"] == "1,509"
+    assert slots["data_start"] == "2019-01-02"
+    assert slots["data_end"] == "2024-12-31"
+    assert slots["limit_status"] == review["limit_status"]
+
+    # Skipped sections must omit their slots
+    skipped = {
+        **result,
+        "correlation_spike": {"skipped": True, "reason": "single asset", "baseline_avg_corr": None},
+        "backtest": {"skipped": True, "reason": "short", "window": 250, "results": {}},
+    }
+    skipped_slots = build_slot_table(skipped, review)
+    assert not any(k.startswith("spike_") for k in skipped_slots)
+    assert not any(k.startswith("bt_") for k in skipped_slots)
+
+    # Facts block lists slots as "slot_name = value"
+    facts = build_facts_block(result, review)
+    assert "var_95_parametric = $28,265" in facts
+    assert "bt_95_breaches = 72" in facts
+
+    # Prompt instructs slot-only numbers
+    assert "{{slot_name}}" in PORTFOLIO_REPORT_PROMPT
+    assert "never type a digit" in PORTFOLIO_REPORT_PROMPT.lower()

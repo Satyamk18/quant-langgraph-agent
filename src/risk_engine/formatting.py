@@ -99,82 +99,140 @@ def format_usd(amount: float) -> str:
     return f"${amount:,.0f}"
 
 
+def build_slot_table(
+    result: dict[str, Any],
+    review: Optional[dict[str, Any]] = None,
+) -> dict[str, str]:
+    """Builds the authoritative mapping of slot names to pre-formatted verified strings.
+
+    Only emits slots whose source value exists (omits correlation-spike slots when skipped
+    or baseline_avg_corr is None, omits backtest slots when skipped, etc.).
+    """
+    slots: dict[str, str] = {}
+    meta = result.get("meta") or {}
+    if meta.get("portfolio_value") is not None:
+        slots["portfolio_value"] = format_usd(float(meta["portfolio_value"]))
+    if meta.get("n_returns") is not None:
+        slots["n_returns"] = f"{int(meta['n_returns']):,}"
+    if meta.get("data_start"):
+        slots["data_start"] = str(meta["data_start"])
+    if meta.get("data_end"):
+        slots["data_end"] = str(meta["data_end"])
+
+    var_d = result.get("var") or {}
+    for conf_key, lvl in (("0.95", "95"), ("0.99", "99")):
+        row = var_d.get(conf_key)
+        if not row:
+            continue
+        for method in ("historical", "parametric", "monte_carlo"):
+            if row.get(method) is not None:
+                slots[f"var_{lvl}_{method}"] = format_usd(float(row[method]))
+        for method in ("historical", "parametric"):
+            es_key = f"{method}_es"
+            if row.get(es_key) is not None:
+                slots[f"es_{lvl}_{method}"] = format_usd(float(row[es_key]))
+
+    for idx, sc in enumerate(result.get("scenarios") or [], start=1):
+        if sc.get("name") is not None:
+            slots[f"scenario_{idx}_name"] = str(sc["name"])
+        if sc.get("pnl") is not None:
+            slots[f"scenario_{idx}_pnl"] = format_usd(float(sc["pnl"]))
+        if sc.get("pnl_pct") is not None:
+            slots[f"scenario_{idx}_pnl_pct"] = f"{float(sc['pnl_pct']):.2f}%"
+
+    corr = result.get("correlation_spike") or {}
+    if not corr.get("skipped"):
+        if corr.get("rho") is not None:
+            slots["spike_rho"] = f"{float(corr['rho']):.2f}"
+        if corr.get("baseline_avg_corr") is not None:
+            slots["spike_baseline_avg_corr"] = f"{float(corr['baseline_avg_corr']):.2f}"
+        for conf_key, lvl in (("0.95", "95"), ("0.99", "99")):
+            b_var = (corr.get("baseline_var") or {}).get(conf_key)
+            s_var = (corr.get("stressed_var") or {}).get(conf_key)
+            inc = (corr.get("increase_pct") or {}).get(conf_key)
+            if b_var is not None:
+                slots[f"spike_baseline_var_{lvl}"] = format_usd(float(b_var))
+            if s_var is not None:
+                slots[f"spike_stressed_var_{lvl}"] = format_usd(float(s_var))
+            if inc is not None:
+                slots[f"spike_increase_pct_{lvl}"] = f"{float(inc):.2f}%"
+
+    bt = result.get("backtest") or {}
+    if not bt.get("skipped"):
+        bt_results = bt.get("results") or {}
+        for conf_key, lvl in (("0.95", "95"), ("0.99", "99")):
+            b = bt_results.get(conf_key)
+            if not b:
+                continue
+            if b.get("n_breaches") is not None:
+                slots[f"bt_{lvl}_breaches"] = f"{int(b['n_breaches']):,}"
+            if b.get("n_tested") is not None:
+                slots[f"bt_{lvl}_tested"] = f"{int(b['n_tested']):,}"
+            if b.get("breach_rate") is not None:
+                slots[f"bt_{lvl}_rate_pct"] = f"{float(b['breach_rate']) * 100.0:.2f}%"
+            if b.get("expected_rate") is not None:
+                slots[f"bt_{lvl}_expected_pct"] = f"{float(b['expected_rate']) * 100.0:.2f}%"
+            for src_key, slot_suffix in (
+                ("kupiec_p", "kupiec_p"),
+                ("christoffersen_p", "ind_p"),
+                ("cc_p", "cc_p"),
+            ):
+                if b.get(src_key) is not None:
+                    slots[f"bt_{lvl}_{slot_suffix}"] = f"{float(b[src_key]):.3f}"
+            for yr, cnt in (b.get("breaches_by_year") or {}).items():
+                slots[f"bt_{lvl}_breaches_{yr}"] = f"{int(cnt):,}"
+
+    if review:
+        m = review.get("metrics") or {}
+        if m.get("var95_pct") is not None:
+            slots["var95_pct_of_value"] = f"{float(m['var95_pct']):.2f}%"
+        if m.get("es99_pct") is not None:
+            slots["es99_pct_of_value"] = f"{float(m['es99_pct']):.2f}%"
+        if m.get("worst_stress_loss_pct") is not None:
+            slots["worst_stress_loss_pct"] = f"{float(m['worst_stress_loss_pct']):.2f}%"
+
+        limits = review.get("limits") or {}
+        if limits.get("max_var95_pct") is not None:
+            slots["limit_var95_pct"] = f"{float(limits['max_var95_pct']):.2f}%"
+        if limits.get("max_es99_pct") is not None:
+            slots["limit_es99_pct"] = f"{float(limits['max_es99_pct']):.2f}%"
+        if limits.get("max_stress_loss_pct") is not None:
+            slots["limit_stress_loss_pct"] = f"{float(limits['max_stress_loss_pct']):.2f}%"
+
+        if review.get("limit_status") is not None:
+            slots["limit_status"] = str(review["limit_status"])
+
+    return slots
+
+
 def build_facts_block(result: dict[str, Any], review: dict[str, Any]) -> str:
-    """Constructs a pre-formatted, verbatim FACTS block for the report LLM."""
+    """Constructs a FACTS block listing every available slot as `slot_name = value`."""
     meta = result["meta"]
-    var_d = result["var"]
-    corr = result["correlation_spike"]
     bt = result["backtest"]
-    limits = review["limits"]
-    m = review["metrics"]
+    corr = result["correlation_spike"]
+    slots = build_slot_table(result, review)
+
+    bt_window = int(bt.get("window", meta.get("backtest_window", 250)))
+    lookback = meta.get("lookback_years")
+    tickers_str = ", ".join(meta.get("tickers") or [])
 
     lines = [
-        f"Portfolio Value: {format_usd(meta['portfolio_value'])}",
-        "Positions: " + ", ".join(f"{t}: {format_usd(v)}" for t, v in meta["positions"].items()),
-        f"Data Window: {meta['data_start']} to {meta['data_end']} ({meta['n_returns']} daily returns starting {meta.get('returns_start', meta['data_start'])}, source: {meta['data_source']})",
-        f"Horizon: {meta['horizon_days']} day | MC Simulations: {meta['mc_simulations']} | Seed: {meta['seed']}",
+        f"Tickers: {tickers_str}",
+        f"Horizon label: 1-day | Window label: {bt_window}-day"
+        + (f" | Lookback label: {lookback}-year" if lookback is not None else ""),
+        f"Data source: {meta.get('data_source', 'unknown')}",
         "Mean convention: Monte Carlo uses sample mean (mu); Parametric VaR uses zero mean (mu = 0).",
+        f"Correlation spike status: {'Skipped (' + str(corr.get('reason')) + ')' if corr.get('skipped') else 'Available'}",
+        f"Rolling backtest status: {'Skipped (' + str(bt.get('reason')) + ')' if bt.get('skipped') else 'Available'}",
+        f"Violations: {review.get('violations') or ['None']}",
+        f"Warnings: {review.get('warnings') or ['None']}",
+        f"Assumptions: {meta.get('assumptions') or ['None']}",
+        f"Unsupported: {meta.get('unsupported') or ['None']}",
         "",
-        "1-Day VaR & ES:",
+        "SLOTS (cite figures ONLY using {{slot_name}}):",
     ]
-    for conf_key in ("0.95", "0.99"):
-        c_pct = f"{float(conf_key) * 100:.0f}%"
-        row = var_d[conf_key]
-        lines.append(
-            f"  {c_pct}: Historical VaR={format_usd(row['historical'])}, "
-            f"Parametric VaR={format_usd(row['parametric'])}, "
-            f"Monte Carlo VaR={format_usd(row['monte_carlo'])}, "
-            f"Parametric ES={format_usd(row['parametric_es'])}, "
-            f"Historical ES={format_usd(row['historical_es'])}"
-        )
-
-    lines.append("")
-    lines.append("Stress Scenarios:")
-    for sc in result["scenarios"]:
-        lines.append(f"  {sc['name']}: {format_usd(sc['pnl'])} ({sc['pnl_pct']:+.2f}%)")
-
-    lines.append("")
-    if corr["skipped"]:
-        lines.append(f"Correlation Spike: Skipped ({corr['reason']})")
-    else:
-        lines.append(
-            f"Correlation Spike (rho={corr['rho']:.2f}, baseline avg corr={corr['baseline_avg_corr']:.2f}): "
-            f"95% {format_usd(corr['baseline_var']['0.95'])} -> {format_usd(corr['stressed_var']['0.95'])} ({corr['increase_pct']['0.95']:+.2f}%), "
-            f"99% {format_usd(corr['baseline_var']['0.99'])} -> {format_usd(corr['stressed_var']['0.99'])} ({corr['increase_pct']['0.99']:+.2f}%)"
-        )
-
-    lines.append("")
-    if bt["skipped"]:
-        lines.append(f"Rolling Backtest: Skipped ({bt['reason']})")
-    else:
-        lines.append(
-            f"Rolling Backtest (window={bt['window']}d; note: ~{bt['window']*0.01:.1f} expected 99% tail obs per window -> low power at 99%):"
-        )
-        for conf_key in ("0.95", "0.99"):
-            b = bt["results"][conf_key]
-            c_pct = f"{float(conf_key) * 100:.0f}%"
-            ind_str = (
-                f", Christoffersen ind LR={b['christoffersen_lr']:.3f} p={b['christoffersen_p']:.3f}, "
-                f"CC LR={b['cc_lr']:.3f} p={b['cc_p']:.3f}"
-                if "christoffersen_p" in b
-                else ""
-            )
-            lines.append(
-                f"  {c_pct}: tested={b['n_tested']}, breaches={b['n_breaches']} ({b['breach_rate'] * 100:.2f}% vs expected {b['expected_rate'] * 100:.2f}%), "
-                f"Kupiec LR={b['kupiec_lr']:.3f}, p={b['kupiec_p']:.3f}{ind_str}, breaches_by_year={b['breaches_by_year']}"
-            )
-
-    lines.extend([
-        "",
-        f"CRO Verdict: {review['limit_status']}",
-        f"Metrics vs Limits: 95% VaR={m['var95_pct']:.2f}% (limit {limits['max_var95_pct']:.2f}%), "
-        f"99% ES={m['es99_pct']:.2f}% (limit {limits['max_es99_pct']:.2f}%), "
-        f"Worst Stress Loss={m['worst_stress_loss_pct']:.2f}% (limit {limits['max_stress_loss_pct']:.2f}%)",
-        f"Violations: {review['violations'] or ['None']}",
-        f"Warnings: {review['warnings'] or ['None']}",
-        f"Assumptions: {meta['assumptions']}",
-        f"Unsupported: {meta['unsupported'] or ['None']}",
-    ])
+    for k, v in slots.items():
+        lines.append(f"{k} = {v}")
     return "\n".join(lines)
 
 
