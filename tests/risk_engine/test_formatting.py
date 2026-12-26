@@ -203,3 +203,54 @@ def test_a2_accept_corpus_and_random_mutation_property(
             assert ground_narrative(mutated, result, review) is None, (
                 f"Mutation {tok!r} at {idx} in {f.name} was not rejected:\n{mutated}"
             )
+
+
+# ==================== E1: SLOT AFFINITY ====================
+
+@pytest.mark.parametrize(
+    "misbound",
+    [
+        "The 95% backtest recorded {{bt_95_tested}} breaches.",
+        "The Kupiec p-value at 95% was {{bt_95_rate_pct}}.",
+        "The backtest covered {{bt_95_breaches}} tested days.",
+        "The worst stress loss was {{var_95_historical}}.",
+        "The 95% VaR is {{es_95_historical}}.",
+        "Parametric 95% VaR is {{scenario_1_pnl_pct}}.",
+        "VaR is {{es_95_historical}} and expected shortfall is {{var_95_historical}}.",
+    ],
+)
+def test_e1_slot_affinity_rejects_wrong_meaning(
+    golden_result_and_review: tuple[dict, dict], misbound: str
+) -> None:
+    from src.risk_engine.formatting import ground_narrative
+
+    result, review = golden_result_and_review
+    assert ground_narrative(misbound, result, review) is None
+
+
+@pytest.mark.parametrize(
+    "ok_text,bad_text",
+    [
+        ("The 95% VaR is {{var_95_historical}}.", "The 95% VaR is {{es_95_historical}}."),
+        ("The 95% expected shortfall is {{es_95_historical}}.", "The 95% expected shortfall is {{var_95_historical}}."),
+        ("The stress scenario loss is {{scenario_1_pnl}}.", "The stress scenario loss is {{var_95_historical}}."),
+        ("The 95% breaches totaled {{bt_95_breaches}}.", "The 95% breaches totaled {{bt_95_tested}}."),
+        ("Out-of-sample tested days totaled {{bt_95_tested}}.", "Out-of-sample tested days totaled {{bt_95_breaches}}."),
+        ("The 95% breach rate was {{bt_95_rate_pct}}.", "The 95% breach rate was {{bt_95_kupiec_p}}."),
+        ("The 95% expected target was {{bt_95_expected_pct}}.", "The 95% expected target was {{bt_95_rate_pct}}."),
+        ("The 95% Kupiec p-value was {{bt_95_kupiec_p}}.", "The 95% Kupiec p-value was {{bt_95_rate_pct}}."),
+        ("Under the correlation spike, stressed 95% level was {{spike_stressed_var_95}}.", "Under the correlation spike, stressed 95% level was {{es_95_historical}}."),
+        ("Target correlation rho is {{spike_rho}}.", "Target correlation rho is {{bt_95_kupiec_p}}."),
+        ("The CRO limit metric is {{var95_pct_of_value}}.", "The CRO limit metric is {{bt_95_rate_pct}}."),
+        ("The portfolio value is {{portfolio_value}}.", "The portfolio value is {{var_95_historical}}."),
+        ("The data window starts on {{data_start}}.", "The data window starts on {{var_95_historical}}."),
+    ],
+)
+def test_e1_slot_affinity_matrix_per_family(
+    golden_result_and_review: tuple[dict, dict], ok_text: str, bad_text: str
+) -> None:
+    from src.risk_engine.formatting import ground_narrative
+
+    result, review = golden_result_and_review
+    assert ground_narrative(ok_text, result, review) is not None, f"Expected accept: {ok_text}"
+    assert ground_narrative(bad_text, result, review) is None, f"Expected reject: {bad_text}"

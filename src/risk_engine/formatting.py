@@ -430,6 +430,92 @@ _BANNED_NUMBER_WORDS_RE = re.compile(
 )
 
 
+# Authoritative slot-family affinity table (E1): each slot name must match a family regex,
+# and the nearest preceding family keyword in the sentence must belong to that slot's family.
+_SLOT_AFFINITY: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (r"^var_\d+_", ("var", "value-at-risk", "value at risk")),
+    (r"^es_\d+_", ("es", "expected shortfall", "cvar", "shortfall")),
+    (r"^scenario_\d+_(?:name|pnl|pnl_pct)$", ("scenario", "stress", "shock", "drawdown", "p&l", "pnl")),
+    (r"^bt_\d+_breaches(?:_\d{4})?$", ("breach", "breaches", "exceedance", "exceedances", "exceeded")),
+    (r"^(?:bt_\d+_tested|n_returns)$", ("tested", "days", "observations", "sample", "returns")),
+    (r"^bt_\d+_rate_pct$", ("rate", "frequency", "proportion", "share")),
+    (r"^bt_\d+_expected_pct$", ("expected", "target")),
+    (r"^bt_\d+_(?:kupiec_p|ind_p|cc_p)$", ("p-value", "p value", "kupiec", "christoffersen", "independence", "coverage")),
+    (r"^(?:spike_(?:baseline|stressed)_var_\d+|spike_increase_pct_\d+)$", ("spike", "correlation", "stressed", "baseline")),
+    (r"^spike_(?:rho|baseline_avg_corr)$", ("correlation", "rho")),
+    (r"^(?:var95_pct_of_value|es99_pct_of_value|worst_stress_loss_pct|limit_.*)$", ("limit", "limits", "policy", "cro", "verdict", "nav")),
+    (r"^portfolio_value$", ("portfolio", "value", "nav")),
+    (r"^data_(?:start|end)$", ("data", "window", "sample", "period", "from", "to", "through")),
+)
+
+_COMPILED_SLOT_AFFINITY: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
+    (re.compile(pat), frozenset(kws)) for pat, kws in _SLOT_AFFINITY
+)
+_ALL_AFFINITY_KEYWORDS: tuple[str, ...] = tuple(
+    sorted({kw for _, kws in _SLOT_AFFINITY for kw in kws}, key=len, reverse=True)
+)
+_AFFINITY_KEYWORD_RE = re.compile(
+    r"(?<![A-Za-z0-9&])(" + "|".join(re.escape(k) for k in _ALL_AFFINITY_KEYWORDS) + r")(?![A-Za-z0-9&])",
+    re.IGNORECASE,
+)
+_DATE_ONLY_PREPOSITIONS = frozenset({"from", "to", "through"})
+_DATA_FAMILY_IDX = len(_SLOT_AFFINITY) - 1
+_COMPARATIVE_CONNECTOR_RE = re.compile(
+    r"^\s*(?:against|versus|vs\.?|and|or|to|from|through|[,;:()\-—–])*\s*$",
+    re.IGNORECASE,
+)
+
+
+def _slot_affinity_family(slot_name: str) -> Optional[tuple[int, frozenset[str]]]:
+    for idx, (pat, kws) in enumerate(_COMPILED_SLOT_AFFINITY):
+        if pat.match(slot_name):
+            return idx, kws
+    return None
+
+
+def _check_slot_affinity(sentence: str) -> bool:
+    """Enforces the E1 nearest-preceding-keyword rule for every slot in a sentence."""
+    matches = list(_SLOT_TOKEN_RE.finditer(sentence))
+    prev_end = 0
+    prev_family_idx: Optional[int] = None
+
+    for m in matches:
+        slot_name = m.group(1).strip()
+        fam = _slot_affinity_family(slot_name)
+        if fam is None:
+            return False
+        fam_idx, allowed_kws = fam
+        seg = sentence[prev_end : m.start()]
+
+        # If consecutive slots share the same family and only a comparative/range connector
+        # separates them (e.g. "VaR is {{var_95_parametric}} against {{var_95_historical}}" or
+        # "moves from {{spike_baseline_var_95}} to {{spike_stressed_var_95}}"), inherit the family.
+        if prev_family_idx == fam_idx and _COMPARATIVE_CONNECTOR_RE.match(seg):
+            prev_end = m.end()
+            continue
+
+        found = [km.group(1).lower() for km in _AFFINITY_KEYWORD_RE.finditer(seg)]
+        if not found:
+            return False
+        # Bare prepositions ("from"/"to"/"through") belong to data_(start|end), so do not let
+        # them override an explicit domain keyword earlier in the same clause (e.g. "ES climbs to {{es_99_historical}}").
+        strong_found = [k for k in found if k not in _DATE_ONLY_PREPOSITIONS]
+        if strong_found and fam_idx != _DATA_FAMILY_IDX:
+            last_kw = strong_found[-1]
+        elif prev_family_idx == fam_idx and all(k in _DATE_ONLY_PREPOSITIONS for k in found):
+            prev_end = m.end()
+            continue
+        else:
+            last_kw = found[-1]
+        if last_kw not in allowed_kws:
+            return False
+
+        prev_end = m.end()
+        prev_family_idx = fam_idx
+
+    return True
+
+
 def _check_slot_misbinding(sentence: str) -> bool:
     """Rejects sentences naming only 95% or only 99% while using a slot from the other level."""
     has_95 = bool(re.search(r"(?<!\d)95%", sentence))
@@ -529,9 +615,11 @@ def ground_narrative(
     if _BANNED_NUMBER_WORDS_RE.search(masked):
         return None
 
-    # 4. Misbinding guard: reject _95_/_99_ slot mismatches inside single-level sentences.
+    # 4. Misbinding + E1 slot-affinity guards inside each sentence.
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", candidate):
         if not _check_slot_misbinding(sentence):
+            return None
+        if not _check_slot_affinity(sentence):
             return None
 
     # 5. Substitute every slot with its verified formatted value.

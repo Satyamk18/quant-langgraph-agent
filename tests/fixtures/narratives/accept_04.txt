@@ -1,1 +1,1 @@
-Under the two scenarios evaluated on the {{portfolio_value}} portfolio, {{scenario_1_name}} produces a loss of {{scenario_1_pnl}} ({{scenario_1_pnl_pct}}). Meanwhile, {{scenario_2_name}} implies a loss of {{scenario_2_pnl}} ({{scenario_2_pnl_pct}}).
+Under the two scenarios evaluated on the portfolio value of {{portfolio_value}}, scenario {{scenario_1_name}} produces a stress P&L of {{scenario_1_pnl}} (shock return {{scenario_1_pnl_pct}}). Meanwhile, scenario {{scenario_2_name}} implies a stress P&L of {{scenario_2_pnl}} (shock return {{scenario_2_pnl_pct}}).
