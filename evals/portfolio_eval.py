@@ -117,6 +117,9 @@ def run_offline_portfolio_eval() -> dict:
             continue
 
         spec = out["portfolio_spec"]
+        used_template_fallback = "Narrative replaced by verified deterministic template" in (
+            out.get("final_report") or ""
+        )
         ok_tickers = spec["tickers"] == sc["expected_tickers"]
         ok_weights = spec["weights"] == sc.get("expected_weights")
         ok_params = True
@@ -146,9 +149,16 @@ def run_offline_portfolio_eval() -> dict:
             "weights_ok": ok_weights,
             "params_ok": ok_params,
             "parity_ok": ok_parity,
+            "template_fallback": used_template_fallback,
         })
 
-    return {"total": len(results), "passed": passed, "results": results}
+    grounding_fallbacks = sum(1 for r in results if r.get("template_fallback"))
+    return {
+        "total": len(results),
+        "passed": passed,
+        "grounding_fallbacks": grounding_fallbacks,
+        "results": results,
+    }
 
 
 if __name__ == "__main__":

@@ -5,9 +5,91 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-_DOLLAR_RE = re.compile(r"\$\s?([\d,]+(?:\.\d+)?)\s?([kKmM])?")
+_DOLLAR_RE = re.compile(
+    r"\$\s?([\d,]+(?:\.\d+)?)\s?([kKmM])?"
+    r"|(?<![A-Za-z0-9.$])([\d,]+(?:\.\d+)?)\s?([kKmM])?\s+(?:dollars?|usd)\b",
+    re.IGNORECASE,
+)
 _PCT_RE = re.compile(r"(?<![A-Za-z0-9])([+-]?\d+(?:\.\d+)?)\s*%")
 _DECIMAL_RE = re.compile(r"(?<![A-Za-z0-9.$])([+-]?\d+\.\d+)(?!\s*%)")
+_YEAR_RE = re.compile(r"(?<!\d)(20\d{2}|2100)(?!\d)")
+_ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_BARE_INT_TOKEN_RE = re.compile(r"^\d[\d,]*$")
+
+_COUNT_KEYWORDS = frozenset({
+    "breach",
+    "breaches",
+    "exceedance",
+    "exceedances",
+    "tested",
+    "days",
+    "day",
+    "observations",
+    "returns",
+    "years",
+    "year",
+    "assets",
+    "tickers",
+})
+
+_UNITS_WORDS: dict[str, int] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+}
+_TEENS_WORDS: dict[str, int] = {
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+}
+_TENS_WORDS: dict[str, int] = {
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+
+
+def _build_number_word_map() -> tuple[dict[str, int], re.Pattern[str]]:
+    mapping: dict[str, int] = {"one hundred": 100, "dozen": 12}
+    for tens_w, tens_v in _TENS_WORDS.items():
+        for unit_w, unit_v in _UNITS_WORDS.items():
+            if unit_v == 0:
+                continue
+            mapping[f"{tens_w}-{unit_w}"] = tens_v + unit_v
+            mapping[f"{tens_w} {unit_w}"] = tens_v + unit_v
+    mapping.update(_TENS_WORDS)
+    mapping.update(_TEENS_WORDS)
+    mapping.update(_UNITS_WORDS)
+    # Longest phrases first so "twenty-two" / "one hundred" match before "twenty" / "one".
+    ordered = sorted(mapping.keys(), key=len, reverse=True)
+    pattern = re.compile(r"\b(" + "|".join(re.escape(k) for k in ordered) + r")\b", re.IGNORECASE)
+    return mapping, pattern
+
+
+_NUMBER_WORD_MAP, _NUMBER_WORD_RE = _build_number_word_map()
+
+
+def _normalize_number_words(text: str) -> str:
+    return _NUMBER_WORD_RE.sub(lambda m: str(_NUMBER_WORD_MAP[m.group(1).lower()]), text)
 
 
 def format_usd(amount: float) -> str:
@@ -156,6 +238,75 @@ def _allowed_decimal_values(result: dict[str, Any], review: Optional[dict[str, A
     return allowed
 
 
+def _allowed_integer_values(result: dict[str, Any]) -> set[int]:
+    """Allowed exact integer counts derived strictly from the computed result."""
+    meta = result.get("meta") or {}
+    allowed: set[int] = {1, 95, 99}
+    if meta.get("n_returns") is not None:
+        allowed.add(int(meta["n_returns"]))
+    if meta.get("lookback_years") is not None:
+        allowed.add(int(meta["lookback_years"]))
+    allowed.add(len(meta.get("tickers") or []))
+
+    bt = result.get("backtest") or {}
+    bt_window = bt.get("window", meta.get("backtest_window"))
+    if bt_window is not None:
+        allowed.add(int(bt_window))
+    if not bt.get("skipped"):
+        for b in (bt.get("results") or {}).values():
+            if b.get("n_breaches") is not None:
+                allowed.add(int(b["n_breaches"]))
+            if b.get("n_tested") is not None:
+                allowed.add(int(b["n_tested"]))
+            for yr, cnt in (b.get("breaches_by_year") or {}).items():
+                try:
+                    allowed.add(int(yr))
+                except (TypeError, ValueError):
+                    pass
+                allowed.add(int(cnt))
+    return allowed
+
+
+def _allowed_years(result: dict[str, Any]) -> set[int]:
+    """Allowed 4-digit years from the data window and breaches_by_year keys."""
+    meta = result.get("meta") or {}
+    years: set[int] = set()
+    start_s = meta.get("data_start")
+    end_s = meta.get("data_end")
+    if isinstance(start_s, str) and isinstance(end_s, str) and len(start_s) >= 4 and len(end_s) >= 4:
+        try:
+            y0, y1 = int(start_s[:4]), int(end_s[:4])
+            years.update(range(min(y0, y1), max(y0, y1) + 1))
+        except ValueError:
+            pass
+    for key in ("returns_start", "as_of"):
+        val = meta.get(key)
+        if isinstance(val, str) and len(val) >= 4:
+            try:
+                years.add(int(val[:4]))
+            except ValueError:
+                pass
+    bt = result.get("backtest") or {}
+    if not bt.get("skipped"):
+        for b in (bt.get("results") or {}).values():
+            for yr in (b.get("breaches_by_year") or {}).keys():
+                try:
+                    years.add(int(yr))
+                except (TypeError, ValueError):
+                    pass
+    return years
+
+
+def _mask_scenario_names(sentence: str, result: dict[str, Any]) -> str:
+    """Masks exact computed scenario labels (e.g. '2008-style equity shock') before year/int scans."""
+    out = sentence
+    for sc in result.get("scenarios") or []:
+        name = sc.get("name")
+        if name:
+            out = re.sub(re.escape(str(name)), " __SCENARIO__ ", out, flags=re.IGNORECASE)
+    return out
+
+
 def _matches_any(val: float, allowed: list[float], *, abs_tol: float = 1.0, rel_tol: float = 0.001) -> bool:
     return any(abs(val - ref) <= max(abs_tol, rel_tol * abs(ref)) for ref in allowed)
 
@@ -183,7 +334,16 @@ def _check_clause_label_binding(clause: str, amount: float, result: dict[str, An
     if method_key is None:
         return True
     expected = float(row[method_key])
-    return abs(amount - expected) <= max(1.0, 0.001 * expected)
+    if abs(amount - expected) <= max(1.0, 0.001 * expected):
+        return True
+    # Allow the target of a correlation-spike range phrasing: "raises 95% Parametric VaR from $28,265 to $30,025".
+    corr = result.get("correlation_spike") or {}
+    if not corr.get("skipped") and conf in (corr.get("stressed_var") or {}):
+        if re.search(r"\bfrom\s+\$[\d,.]+[kKmM]?\s+to\s*$", cl):
+            stressed = float(corr["stressed_var"][conf])
+            if abs(amount - stressed) <= max(1.0, 0.001 * stressed):
+                return True
+    return False
 
 
 def check_narrative_grounding(
@@ -191,19 +351,21 @@ def check_narrative_grounding(
     result: dict[str, Any],
     review: Optional[dict[str, Any]] = None,
 ) -> bool:
-    """Validates dollars (with label binding), percentages, and decimal metrics in LLM prose."""
+    """Validates dollars (with label binding), percentages, decimals, years, and integer counts in prose."""
     if not narrative or not narrative.strip():
         return False
 
     allowed_usd = _allowed_dollar_values(result)
     allowed_pct = _allowed_percent_values(result, review)
     allowed_dec = _allowed_decimal_values(result, review)
+    allowed_ints = _allowed_integer_values(result)
+    allowed_years = _allowed_years(result)
 
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", narrative):
-        # 1. Dollar checks + label-to-value binding
+        # 1. Dollar checks ($X, X dollars, X USD) + label-to-value binding
         for match in _DOLLAR_RE.finditer(sentence):
-            raw_num = match.group(1).replace(",", "")
-            suffix = (match.group(2) or "").lower()
+            raw_num = (match.group(1) or match.group(3)).replace(",", "")
+            suffix = (match.group(2) or match.group(4) or "").lower()
             try:
                 val = float(raw_num)
             except ValueError:
@@ -214,8 +376,6 @@ def check_narrative_grounding(
                 val *= 1_000_000.0
             if not _matches_any(val, allowed_usd, abs_tol=1.0, rel_tol=0.001):
                 return False
-            # Bind labels using the local window right before the dollar figure so
-            # "Portfolio of $1,000,000 shows parametric 95% VaR of $28,265" validates each figure properly.
             prefix = sentence[max(0, match.start() - 48) : match.start()]
             if not _check_clause_label_binding(prefix, val, result):
                 return False
@@ -230,7 +390,7 @@ def check_narrative_grounding(
                 return False
 
         # 3. Standalone decimal checks (correlations, p-values, LR stats)
-        stripped = _PCT_RE.sub("", _DOLLAR_RE.sub("", sentence))
+        stripped = _PCT_RE.sub(" __NUM__ ", _DOLLAR_RE.sub(" __NUM__ ", sentence))
         for match in _DECIMAL_RE.finditer(stripped):
             try:
                 dec = abs(float(match.group(1)))
@@ -238,6 +398,34 @@ def check_narrative_grounding(
                 return False
             if not _matches_any(dec, allowed_dec, abs_tol=0.01, rel_tol=0.01):
                 return False
+
+        # 4. Year checks (2000..2100 must be in data window or breaches_by_year; scenario labels masked)
+        masked = _mask_scenario_names(sentence, result)
+        for ym in _YEAR_RE.finditer(masked):
+            yr = int(ym.group(1))
+            if yr not in allowed_years:
+                return False
+
+        # 5. Bare integer checks (including normalized number words) near count keywords
+        cleaned = _DECIMAL_RE.sub(
+            " __NUM__ ",
+            _PCT_RE.sub(
+                " __NUM__ ",
+                _DOLLAR_RE.sub(" __NUM__ ", _ISO_DATE_RE.sub(" __DATE__ ", masked)),
+            ),
+        )
+        cleaned = _normalize_number_words(cleaned)
+        tokens = re.findall(r"[A-Za-z0-9,]+", cleaned)
+        for i, tok in enumerate(tokens):
+            if not _BARE_INT_TOKEN_RE.match(tok):
+                continue
+            start_idx = max(0, i - 3)
+            end_idx = min(len(tokens), i + 4)
+            neighbors = [tokens[j].lower() for j in range(start_idx, end_idx) if j != i]
+            if any(nb in _COUNT_KEYWORDS for nb in neighbors):
+                n_val = int(tok.replace(",", ""))
+                if n_val not in allowed_ints:
+                    return False
 
     return True
 
