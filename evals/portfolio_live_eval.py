@@ -1,9 +1,10 @@
-"""Real-LLM extraction & slot-grounding evaluation for portfolio risk (Workstream C2).
+"""Real-LLM extraction & slot-grounding evaluation for portfolio risk (Workstream C2 / E6).
+
+NOTE: The risk engine is replaced by the offline fixture runner (`FIXTURE_PRICES_PATH`),
+so this eval validates intent routing, parameter extraction, and slot-based grounding only.
 
 Requires a configured LLM API key (GEMINI_API_KEY or OPENAI_API_KEY). Run manually:
     python evals/portfolio_live_eval.py
-
-Uses offline fixture prices for engine calls so only the LLM + grounding paths are exercised.
 """
 
 from __future__ import annotations
@@ -91,7 +92,8 @@ def _fixture_runner(prices: pd.DataFrame):
 
 def run_live_eval(repetitions: int = 3) -> dict:
     if not (os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")):
-        raise RuntimeError("GEMINI_API_KEY or OPENAI_API_KEY must be set to run evals/portfolio_live_eval.py.")
+        print("GEMINI_API_KEY or OPENAI_API_KEY must be set to run evals/portfolio_live_eval.py.", file=sys.stderr)
+        sys.exit(2)
 
     prices = pd.read_csv(FIXTURE_PRICES_PATH, index_col=0, parse_dates=True)
     model_name = os.getenv("MODEL_NAME", "default")
