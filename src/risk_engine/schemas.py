@@ -7,9 +7,32 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9]{0,9}([.\-][A-Z0-9]{1,3})?$")
+
+
+def format_validation_error(exc: Exception) -> str:
+    """Formats a pydantic ValidationError into a single clean user-facing line."""
+    if not isinstance(exc, ValidationError):
+        single = " ".join(str(exc).split())
+        return f"{single} Please restate your portfolio."
+
+    parts: list[str] = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err.get("loc", ()) if p != "")
+        msg = str(err.get("msg", "")).strip()
+        if msg.startswith("Value error, "):
+            msg = msg[len("Value error, ") :].strip()
+        msg = " ".join(msg.split())
+        if loc:
+            parts.append(f"{loc}: {msg}")
+        else:
+            parts.append(msg)
+    joined = "; ".join(parts) if parts else "Invalid portfolio specification."
+    if not joined.endswith("."):
+        joined += "."
+    return f"{joined} Please restate your portfolio."
 
 
 def validate_ticker_symbol(raw: str) -> str:

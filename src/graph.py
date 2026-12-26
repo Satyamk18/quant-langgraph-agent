@@ -35,7 +35,7 @@ from src.risk_engine.formatting import (
 )
 from src.risk_engine.market_data import DataError
 from src.risk_engine.policy import evaluate_policy
-from src.risk_engine.schemas import PortfolioSpec, validate_ticker_symbol
+from src.risk_engine.schemas import PortfolioSpec, format_validation_error, validate_ticker_symbol
 from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
 from src.tools.portfolio_risk import run_portfolio_risk
@@ -802,7 +802,7 @@ def parse_portfolio_node(
             # Never fall through to regex on schema validation error — avoids silent parameter loss
             return {
                 "portfolio_spec": None,
-                "portfolio_error": f"Could not validate portfolio parameters: {exc}",
+                "portfolio_error": format_validation_error(exc),
             }
 
         # Reject any hallucinated ticker not mentioned in the user query
@@ -828,7 +828,7 @@ def parse_portfolio_node(
         except Exception as exc:
             return {
                 "portfolio_spec": None,
-                "portfolio_error": f"Could not validate portfolio parameters: {exc}",
+                "portfolio_error": format_validation_error(exc),
             }
 
     assert spec is not None

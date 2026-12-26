@@ -341,3 +341,40 @@ def test_old_checkpoint_without_portfolio_keys_resumes(monkeypatch, tmp_path):
         assert snap.values.get("portfolio_result") is None
     finally:
         saver2.close()
+
+
+# ==================== T3: HUMAN-READABLE CLARIFICATION MESSAGES ====================
+
+@pytest.mark.parametrize(
+    "query,bad_json,expected_substrings",
+    [
+        (
+            "VaR for AAPL and MSFT with weights 70 and 20",
+            '{"tickers": ["AAPL", "MSFT"], "weights": [0.7, 0.2]}',
+            ["weights", "0.9000", "clarify"],
+        ),
+        (
+            "VaR for AAPL and MSFT over 20 years",
+            '{"tickers": ["AAPL", "MSFT"], "lookback_years": 20}',
+            ["lookback_years", "between 1 and 15"],
+        ),
+        (
+            "VaR for AAPL and MSFT with corr_rho 1.7",
+            '{"tickers": ["AAPL", "MSFT"], "corr_rho": 1.7}',
+            ["corr_rho"],
+        ),
+    ],
+)
+def test_t3_human_readable_validation_errors(monkeypatch, query, bad_json, expected_substrings):
+    monkeypatch.setattr(
+        graph_mod,
+        "get_llm",
+        lambda temperature=0.0: _RouterStubLLM(bad_json, "unused"),
+    )
+    out = graph_mod.parse_portfolio_node({"query": query})
+    err = out["portfolio_error"]
+    assert err is not None
+    assert "\n" not in err, f"Expected single-line error, got:\n{err}"
+    assert "errors.pydantic.dev" not in err
+    for sub in expected_substrings:
+        assert sub in err, f"Expected {sub!r} in {err!r}"
