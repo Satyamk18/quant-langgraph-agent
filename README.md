@@ -259,6 +259,7 @@ python main.py --var --offline --tickers AAPL,GOOGL,MSFT --weights 0.4,0.35,0.25
 - **Simple daily returns** with daily rebalancing (`r_p = w^T r`); **long-only** weights (shorts rejected in v1).
 - **Normality & constant correlation**: Parametric and Gaussian Monte Carlo VaR/ES understate fat-tail risk; Historical VaR depends on the chosen lookback window.
 - **No liquidity or transaction-cost modeling**; VaR is a quantile threshold, **not** a worst-case loss.
+- **Ticker grounding caveat:** In an all-caps query, a 3-letter word such as `"ON"` cannot be distinguished from a ticker symbol (e.g., ON Semiconductor). Always verify the **Interpreted Portfolio** line printed at the top of the risk memo.
 - **Price cache**: Hashed CSVs under `data/price_cache/` (12h TTL only when `end` is within the last 2 days).
 
 ---

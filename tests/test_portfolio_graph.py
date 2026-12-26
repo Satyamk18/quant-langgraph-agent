@@ -378,3 +378,35 @@ def test_t3_human_readable_validation_errors(monkeypatch, query, bad_json, expec
     assert "errors.pydantic.dev" not in err
     for sub in expected_substrings:
         assert sub in err, f"Expected {sub!r} in {err!r}"
+
+
+# ==================== T1: TICKER GROUNDING FOR SHORT / STOP WORDS ====================
+
+@pytest.mark.parametrize(
+    "query,llm_tickers,should_accept,expected_missing",
+    [
+        ("VaR of AAPL on Tuesday", ["AAPL", "ON"], False, "ON"),
+        ("VaR of AAPL and all my holdings", ["AAPL", "ALL"], False, "ALL"),
+        ("VaR of AAPL, I want it quick", ["AAPL", "IT"], False, "IT"),
+        ("VaR of AAPL as a share of a portfolio", ["AAPL", "A"], False, "A"),
+        ("VaR of aapl and msft", ["AAPL", "MSFT"], True, None),
+        ("VaR of 40% IBM and 60% AAPL", ["IBM", "AAPL"], True, None),
+        ("VaR of my Apple and Microsoft holdings", ["AAPL", "MSFT"], True, None),
+        ("VaR of 50% NOW and 50% AAPL", ["NOW", "AAPL"], True, None),
+    ],
+)
+def test_t1_ticker_grounding_case_and_stopwords(monkeypatch, query, llm_tickers, should_accept, expected_missing):
+    import json
+
+    monkeypatch.setattr(
+        graph_mod,
+        "get_llm",
+        lambda temperature=0.0: _RouterStubLLM(json.dumps({"tickers": llm_tickers}), "unused"),
+    )
+    out = graph_mod.parse_portfolio_node({"query": query})
+    if should_accept:
+        assert out.get("portfolio_error") is None, f"Expected accept for {query!r}, got {out.get('portfolio_error')}"
+        assert out["portfolio_spec"]["tickers"] == llm_tickers
+    else:
+        assert out.get("portfolio_error") is not None, f"Expected reject for {query!r} with {llm_tickers}"
+        assert expected_missing in out["portfolio_error"]

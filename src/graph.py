@@ -184,11 +184,22 @@ _COMPANY_NAME_TO_TICKER: Dict[str, List[str]] = {
 
 
 def _is_ticker_grounded_in_query(ticker: str, query: str) -> bool:
-    """Returns True only if `ticker` appears as a token or via a known company name in `query`."""
+    """Returns True only if `ticker` is grounded in `query`.
+
+    Symbols of <= 3 characters or in `_PORTFOLIO_STOP_WORDS` must appear uppercase
+    exactly as typed (prevents English words like 'on', 'all', 'it', 'a' from
+    passing), unless grounded via `_COMPANY_NAME_TO_TICKER`.
+    """
     sym = ticker.upper()
-    sym_pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(sym)}(?![A-Za-z0-9])", re.IGNORECASE)
-    if sym_pattern.search(query):
-        return True
+    if len(sym) <= 3 or sym in _PORTFOLIO_STOP_WORDS:
+        exact_pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(sym)}(?![A-Za-z0-9])")
+        if exact_pattern.search(query):
+            return True
+    else:
+        ci_pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(sym)}(?![A-Za-z0-9])", re.IGNORECASE)
+        if ci_pattern.search(query):
+            return True
+
     q_low = query.lower()
     for alias in _COMPANY_NAME_TO_TICKER.get(sym, []):
         alias_pattern = re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])")
