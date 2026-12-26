@@ -1,0 +1,1 @@
+Under the correlation spike the stressed 99% VaR rises from {{spike_baseline_var_99}} to {{spike_stressed_var_99}}.

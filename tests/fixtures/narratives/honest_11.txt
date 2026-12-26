@@ -1,0 +1,1 @@
+The conditional coverage test reports {{bt_95_cc_p}} at 95% and {{bt_99_cc_p}} at 99% confidence.

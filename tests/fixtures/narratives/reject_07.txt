@@ -1,0 +1,1 @@
+VaR is {{es_95_historical}} and expected shortfall is {{var_95_historical}}.

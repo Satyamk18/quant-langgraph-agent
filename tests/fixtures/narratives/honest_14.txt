@@ -1,0 +1,1 @@
+Baseline average correlation is {{spike_baseline_avg_corr}}, and stressing correlation rho to {{spike_rho}} increases 95% VaR by {{spike_increase_pct_95}}.

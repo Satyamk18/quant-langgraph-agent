@@ -1,0 +1,1 @@
+Parametric 95% VaR is {{scenario_1_pnl_pct}}.

@@ -239,9 +239,16 @@ def test_e1_slot_affinity_rejects_wrong_meaning(
         ("The 95% breach rate was {{bt_95_rate_pct}}.", "The 95% breach rate was {{bt_95_kupiec_p}}."),
         ("The 95% expected target was {{bt_95_expected_pct}}.", "The 95% expected target was {{bt_95_rate_pct}}."),
         ("The 95% Kupiec p-value was {{bt_95_kupiec_p}}.", "The 95% Kupiec p-value was {{bt_95_rate_pct}}."),
+        ("The 95% Christoffersen independence p-value was {{bt_95_ind_p}}.", "The 95% Christoffersen independence p-value was {{bt_95_cc_p}}."),
+        ("The 95% conditional coverage p-value was {{bt_95_cc_p}}.", "The 95% conditional coverage p-value was {{bt_95_ind_p}}."),
         ("Under the correlation spike, stressed 95% level was {{spike_stressed_var_95}}.", "Under the correlation spike, stressed 95% level was {{es_95_historical}}."),
+        ("Under the correlation spike, increase was {{spike_increase_pct_95}}.", "Under the correlation spike, increase was {{bt_95_kupiec_p}}."),
         ("Target correlation rho is {{spike_rho}}.", "Target correlation rho is {{bt_95_kupiec_p}}."),
-        ("The CRO limit metric is {{var95_pct_of_value}}.", "The CRO limit metric is {{bt_95_rate_pct}}."),
+        ("Portfolio 95% VaR is {{var95_pct_of_value}} of NAV.", "Portfolio 95% VaR is {{bt_95_rate_pct}} of NAV."),
+        ("Portfolio 99% expected shortfall is {{es99_pct_of_value}} of NAV.", "Portfolio 99% expected shortfall is {{bt_99_rate_pct}} of NAV."),
+        ("Worst stress loss is {{worst_stress_loss_pct}} of portfolio.", "Worst stress loss is {{bt_95_kupiec_p}} of portfolio."),
+        ("The CRO policy limit is {{limit_var95_pct}}.", "The 95% VaR was {{limit_var95_pct}}."),
+        ("The CRO verdict is {{limit_status}}.", "The 95% VaR is {{limit_status}}."),
         ("The portfolio value is {{portfolio_value}}.", "The portfolio value is {{var_95_historical}}."),
         ("The data window starts on {{data_start}}.", "The data window starts on {{var_95_historical}}."),
     ],
@@ -290,3 +297,76 @@ def test_e2_allows_discourse_first_and_finance_symbols(
     assert ground_narrative("First, the three methods differ because returns are fat-tailed.", result, review) is not None
     assert ground_narrative("Correlation ρ shifts tail risk — VaR is not a worst-case loss.", result, review) is not None
     assert "write in english" in PORTFOLIO_REPORT_PROMPT.lower()
+
+
+# ==================== F1: BIDIRECTIONAL AFFINITY & CORPORA ====================
+
+def test_f1_bidirectional_inheritance_possessive_and_pvalue_split(
+    golden_result_and_review: tuple[dict, dict],
+) -> None:
+    from src.risk_engine.formatting import diagnose_grounding, ground_narrative
+
+    result, review = golden_result_and_review
+    # Keyword both after and before slot
+    assert ground_narrative("{{bt_95_breaches}} breaches occurred at 95%.", result, review) is not None
+    assert ground_narrative("Breaches: {{bt_95_breaches}} at 95%.", result, review) is not None
+    # Inheritance across comparative wording
+    assert ground_narrative("VaR is {{var_95_parametric}}, while the historical figure is {{var_95_historical}}.", result, review) is not None
+    # Possessive handling (ASCII and typographic apostrophe)
+    assert ground_narrative("Kupiec's test gives a p-value of {{bt_95_kupiec_p}} for the 95% level.", result, review) is not None
+    assert ground_narrative("Kupiec\u2019s test gives a p-value of {{bt_95_kupiec_p}} for the 95% level.", result, review) is not None
+    # Non-interchangeable p-value slots
+    assert diagnose_grounding("The Kupiec p-value at 95% was {{bt_95_ind_p}}.", result, review) == (None, "affinity")
+    assert diagnose_grounding("The Christoffersen independence p-value was {{bt_95_cc_p}}.", result, review) == (None, "affinity")
+    # Conditional coverage must not match inside unconditional coverage
+    assert diagnose_grounding("Unconditional coverage p-value at 95% was {{bt_95_cc_p}}.", result, review) == (None, "affinity")
+    assert ground_narrative("Unconditional coverage p-value at 95% was {{bt_95_kupiec_p}}.", result, review) is not None
+    # All 6 natural sentences
+    natural = [
+        "The 95% parametric VaR is {{var_95_parametric}}, while the historical figure is {{var_95_historical}}.",
+        "The 95% backtest recorded {{bt_95_breaches}} breaches over {{bt_95_tested}} tested days, a breach rate of {{bt_95_rate_pct}} versus {{bt_95_expected_pct}} expected.",
+        "The Kupiec p-value at 95% was {{bt_95_kupiec_p}}, and the Christoffersen independence p-value was {{bt_95_ind_p}}.",
+        "Under the correlation spike the stressed 99% VaR rises from {{spike_baseline_var_99}} to {{spike_stressed_var_99}}.",
+        "Expected shortfall at 99% is {{es_99_historical}} historically and {{es_99_parametric}} parametrically.",
+        "Kupiec's test gives a p-value of {{bt_95_kupiec_p}} for the 95% level.",
+    ]
+    for s in natural:
+        assert ground_narrative(s, result, review) is not None, f"Natural sentence rejected: {s}"
+
+
+def test_f1_honest_and_reject_corpora_and_restored_originals(
+    golden_result_and_review: tuple[dict, dict],
+) -> None:
+    import subprocess
+    from pathlib import Path
+
+    from src.risk_engine.formatting import diagnose_grounding
+
+    result, review = golden_result_and_review
+    d = Path(__file__).resolve().parent.parent / "fixtures" / "narratives"
+    honest = sorted(d.glob("honest_*.txt")) + sorted(d.glob("accept_*.txt"))
+    reject = sorted(d.glob("reject_*.txt"))
+    assert len(honest) >= 30
+    assert len(reject) >= 25
+
+    leaks = [
+        p.name
+        for p in reject
+        if diagnose_grounding(p.read_text(encoding="utf-8").strip(), result, review)[0] is not None
+    ]
+    assert not leaks, f"Reject corpus leaked: {leaks}"
+
+    rejected_honest = []
+    for p in honest:
+        g, reason = diagnose_grounding(p.read_text(encoding="utf-8").strip(), result, review)
+        if g is None:
+            rejected_honest.append((p.name, reason))
+    accept_rate = (len(honest) - len(rejected_honest)) / len(honest)
+    assert accept_rate >= 0.90, f"Honest acceptance {accept_rate:.1%} < 90%; rejected={rejected_honest}"
+
+    # Verify the 7 restored accept_* files remain byte-identical to ac548d7 and pass
+    for n in ["01", "04", "05", "06", "07", "08", "10"]:
+        orig_bytes = subprocess.check_output(["git", "show", f"ac548d7:tests/fixtures/narratives/accept_{n}.txt"])
+        disk_bytes = (d / f"accept_{n}.txt").read_bytes()
+        assert disk_bytes.replace(b"\r\n", b"\n") == orig_bytes.replace(b"\r\n", b"\n"), f"accept_{n}.txt modified from ac548d7"
+        assert diagnose_grounding(orig_bytes.decode("utf-8").strip(), result, review)[0] is not None

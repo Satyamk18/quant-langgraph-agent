@@ -1,0 +1,1 @@
+Worst stress scenario loss stands at {{worst_stress_loss_pct}} relative to the policy limit of {{limit_stress_loss_pct}}.

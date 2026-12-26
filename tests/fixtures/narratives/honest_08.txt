@@ -1,0 +1,1 @@
+The 99% parametric VaR of {{var_99_parametric}} sits below the historical VaR of {{var_99_historical}}, reflecting equity fat tails.

@@ -1,0 +1,1 @@
+Note that Christoffersen independence gives {{bt_99_ind_p}} at 99%, while Kupiec unconditional coverage gives {{bt_99_kupiec_p}}.

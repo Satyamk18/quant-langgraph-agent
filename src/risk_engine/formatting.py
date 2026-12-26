@@ -445,88 +445,260 @@ _BANNED_NUMBER_WORDS_RE = re.compile(
 )
 
 
-# Authoritative slot-family affinity table (E1): each slot name must match a family regex,
-# and the nearest preceding family keyword in the sentence must belong to that slot's family.
-_SLOT_AFFINITY: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (r"^var_\d+_", ("var", "value-at-risk", "value at risk")),
-    (r"^es_\d+_", ("es", "expected shortfall", "cvar", "shortfall")),
-    (r"^scenario_\d+_(?:name|pnl|pnl_pct)$", ("scenario", "stress", "shock", "drawdown", "p&l", "pnl")),
-    (r"^bt_\d+_breaches(?:_\d{4})?$", ("breach", "breaches", "exceedance", "exceedances", "exceeded")),
-    (r"^(?:bt_\d+_tested|n_returns)$", ("tested", "days", "observations", "sample", "returns")),
-    (r"^bt_\d+_rate_pct$", ("rate", "frequency", "proportion", "share")),
-    (r"^bt_\d+_expected_pct$", ("expected", "target")),
-    (r"^bt_\d+_(?:kupiec_p|ind_p|cc_p)$", ("p-value", "p value", "kupiec", "christoffersen", "independence", "coverage")),
-    (r"^(?:spike_(?:baseline|stressed)_var_\d+|spike_increase_pct_\d+)$", ("spike", "correlation", "stressed", "baseline")),
-    (r"^spike_(?:rho|baseline_avg_corr)$", ("correlation", "rho")),
-    (r"^(?:var95_pct_of_value|es99_pct_of_value|worst_stress_loss_pct|limit_.*)$", ("limit", "limits", "policy", "cro", "verdict", "nav")),
-    (r"^portfolio_value$", ("portfolio", "value", "nav")),
-    (r"^data_(?:start|end)$", ("data", "window", "sample", "period", "from", "to", "through")),
+# Authoritative slot-family affinity table (F1): bidirectional window (6 before, 3 after),
+# split p-value families, and optional sentence-level requirement keywords.
+_SLOT_AFFINITY: tuple[dict[str, Any], ...] = (
+    {"family": "var", "pattern": r"^var_\d+_", "near": ("var", "value at risk")},
+    {"family": "es", "pattern": r"^es_\d+_", "near": ("es", "expected shortfall", "shortfall", "cvar")},
+    {"family": "scenario", "pattern": r"^scenario_\d+_(?:name|pnl|pnl_pct)$", "near": ("scenario", "stress", "shock", "drawdown", "p&l", "pnl", "loss")},
+    {"family": "breaches", "pattern": r"^bt_\d+_breaches(?:_\d{4})?$", "near": ("breach", "breaches", "exceedance", "exceedances", "exceeded")},
+    {"family": "tested", "pattern": r"^(?:bt_\d+_tested|n_returns)$", "near": ("tested", "days", "observations", "sample", "returns", "trading days")},
+    {"family": "rate", "pattern": r"^bt_\d+_rate_pct$", "near": ("rate", "frequency", "proportion", "share", "ratio")},
+    {"family": "expected", "pattern": r"^bt_\d+_expected_pct$", "near": ("expected", "target", "nominal")},
+    {"family": "kupiec", "pattern": r"^bt_\d+_kupiec_p$", "near": ("kupiec", "pof", "unconditional coverage", "proportion of failures")},
+    {"family": "independence", "pattern": r"^bt_\d+_ind_p$", "near": ("christoffersen", "independence", "clustering", "serial")},
+    {"family": "conditional", "pattern": r"^bt_\d+_cc_p$", "near": ("conditional coverage", "combined", "joint")},
+    {
+        "family": "spike_var",
+        "pattern": r"^spike_(?:baseline|stressed)_var_\d+$",
+        "near": ("spike", "correlation", "stressed", "baseline", "var", "value at risk", "rises", "moves", "increase", "increases"),
+        "sentence_requires": ("spike", "correlation", "stressed", "baseline"),
+    },
+    {
+        "family": "spike_pct",
+        "pattern": r"^spike_increase_pct_\d+$",
+        "near": ("spike", "correlation", "stressed", "baseline", "increase", "increases", "rises"),
+        "sentence_requires": ("spike", "correlation", "stressed"),
+    },
+    {"family": "spike_corr", "pattern": r"^spike_(?:rho|baseline_avg_corr)$", "near": ("correlation", "rho", "baseline")},
+    {"family": "var_pct", "pattern": r"^var95_pct_of_value$", "near": ("var", "value at risk", "portfolio", "nav")},
+    {"family": "es_pct", "pattern": r"^es99_pct_of_value$", "near": ("es", "expected shortfall", "shortfall", "cvar", "portfolio", "nav")},
+    {"family": "stress_pct", "pattern": r"^worst_stress_loss_pct$", "near": ("stress", "scenario", "loss", "portfolio", "nav")},
+    {"family": "limit", "pattern": r"^limit_(?:var95_pct|es99_pct|stress_loss_pct)$", "near": ("limit", "limits", "cap", "threshold", "maximum", "policy", "cro")},
+    {"family": "limit_status", "pattern": r"^limit_status$", "near": ("limit", "limits", "status", "verdict", "cro", "policy")},
+    {"family": "value", "pattern": r"^portfolio_value$", "near": ("portfolio", "value", "nav", "notional", "capital")},
+    {"family": "data", "pattern": r"^data_(?:start|end)$", "near": ("data", "window", "period", "sample", "from", "to", "through", "between")},
 )
 
-_COMPILED_SLOT_AFFINITY: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
-    (re.compile(pat), frozenset(kws)) for pat, kws in _SLOT_AFFINITY
+_COMPILED_AFFINITY: tuple[dict[str, Any], ...] = tuple(
+    {
+        "family": entry["family"],
+        "regex": re.compile(entry["pattern"]),
+        "near": frozenset(entry["near"]),
+        "sentence_requires": frozenset(entry.get("sentence_requires", ())),
+    }
+    for entry in _SLOT_AFFINITY
 )
-_ALL_AFFINITY_KEYWORDS: tuple[str, ...] = tuple(
-    sorted({kw for _, kws in _SLOT_AFFINITY for kw in kws}, key=len, reverse=True)
+# Neutral statistical phrases consumed longest-first so subwords (e.g. "value" inside "p-value")
+# do not falsely collide with domain affinity families like `portfolio_value`.
+_NEUTRAL_PHRASES: frozenset[tuple[str, ...]] = frozenset({("p", "value"), ("p", "values")})
+_ALL_PHRASE_TUPLES: tuple[tuple[str, ...], ...] = tuple(
+    sorted(
+        {tuple(kw.split()) for entry in _SLOT_AFFINITY for kw in entry["near"]} | set(_NEUTRAL_PHRASES),
+        key=lambda t: (len(t), sum(len(w) for w in t)),
+        reverse=True,
+    )
 )
-_AFFINITY_KEYWORD_RE = re.compile(
-    r"(?<![A-Za-z0-9&])(" + "|".join(re.escape(k) for k in _ALL_AFFINITY_KEYWORDS) + r")(?![A-Za-z0-9&])",
-    re.IGNORECASE,
-)
-_DATE_ONLY_PREPOSITIONS = frozenset({"from", "to", "through"})
-_DATA_FAMILY_IDX = len(_SLOT_AFFINITY) - 1
-_COMPARATIVE_CONNECTOR_RE = re.compile(
-    r"^\s*(?:against|versus|vs\.?|and|or|to|from|through|[,;:()\-—–])*\s*$",
-    re.IGNORECASE,
-)
+_DATE_ONLY_PREPOSITIONS = frozenset({"from", "to", "through", "between"})
+_POSSESSIVE_RE = re.compile(r"['\u2019]s$", re.IGNORECASE)
+_CLAUSE_SEP_RE = re.compile(r"[,;:]")
+_WORD_OR_SLOT_RE = re.compile(r"[,;:]|[A-Za-z0-9&'\u2019]+")
+_P_VALUE_HYPHEN_RE = re.compile(r"\bp[\-\u2013\u2014\s]+values?\b", re.IGNORECASE)
+_WINDOW_BEFORE = 6
+_WINDOW_AFTER = 3
 
 
-def _slot_affinity_family(slot_name: str) -> Optional[tuple[int, frozenset[str]]]:
-    for idx, (pat, kws) in enumerate(_COMPILED_SLOT_AFFINITY):
-        if pat.match(slot_name):
-            return idx, kws
+def _slot_affinity_entry(slot_name: str) -> Optional[dict[str, Any]]:
+    for entry in _COMPILED_AFFINITY:
+        if entry["regex"].match(slot_name):
+            return entry
     return None
 
 
-def _check_slot_affinity(sentence: str) -> bool:
-    """Enforces the E1 nearest-preceding-keyword rule for every slot in a sentence."""
-    matches = list(_SLOT_TOKEN_RE.finditer(sentence))
-    prev_end = 0
-    prev_family_idx: Optional[int] = None
-
-    for m in matches:
-        slot_name = m.group(1).strip()
-        fam = _slot_affinity_family(slot_name)
-        if fam is None:
-            return False
-        fam_idx, allowed_kws = fam
-        seg = sentence[prev_end : m.start()]
-
-        # If consecutive slots share the same family and only a comparative/range connector
-        # separates them (e.g. "VaR is {{var_95_parametric}} against {{var_95_historical}}" or
-        # "moves from {{spike_baseline_var_95}} to {{spike_stressed_var_95}}"), inherit the family.
-        if prev_family_idx == fam_idx and _COMPARATIVE_CONNECTOR_RE.match(seg):
-            prev_end = m.end()
+def _tokenize_sentence_for_affinity(sentence: str) -> list[tuple[str, str]]:
+    """Tokenizes into atomic ('slot', name), ('sep', ','), and ('word', normalized_word) pairs."""
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    for sm in _SLOT_TOKEN_RE.finditer(sentence):
+        text_chunk = _P_VALUE_HYPHEN_RE.sub(" pvalue ", sentence[pos : sm.start()])
+        text_chunk = text_chunk.replace("-", " ").replace("\u2013", " ").replace("\u2014", " ")
+        for wm in _WORD_OR_SLOT_RE.finditer(text_chunk):
+            raw = wm.group(0)
+            if _CLAUSE_SEP_RE.match(raw):
+                tokens.append(("sep", raw))
+                continue
+            w = _POSSESSIVE_RE.sub("", raw.lower())
+            for sub in re.findall(r"[a-z0-9&]+", w):
+                tokens.append(("word", sub))
+        tokens.append(("slot", sm.group(1).strip()))
+        pos = sm.end()
+    tail_chunk = _P_VALUE_HYPHEN_RE.sub(" pvalue ", sentence[pos:])
+    tail_chunk = tail_chunk.replace("-", " ").replace("\u2013", " ").replace("\u2014", " ")
+    for wm in _WORD_OR_SLOT_RE.finditer(tail_chunk):
+        raw = wm.group(0)
+        if _CLAUSE_SEP_RE.match(raw):
+            tokens.append(("sep", raw))
             continue
+        w = _POSSESSIVE_RE.sub("", raw.lower())
+        for sub in re.findall(r"[a-z0-9&]+", w):
+            tokens.append(("word", sub))
+    return tokens
 
-        found = [km.group(1).lower() for km in _AFFINITY_KEYWORD_RE.finditer(seg)]
-        if not found:
-            return False
-        # Bare prepositions ("from"/"to"/"through") belong to data_(start|end), so do not let
-        # them override an explicit domain keyword earlier in the same clause (e.g. "ES climbs to {{es_99_historical}}").
-        strong_found = [k for k in found if k not in _DATE_ONLY_PREPOSITIONS]
-        if strong_found and fam_idx != _DATA_FAMILY_IDX:
-            last_kw = strong_found[-1]
-        elif prev_family_idx == fam_idx and all(k in _DATE_ONLY_PREPOSITIONS for k in found):
-            prev_end = m.end()
+
+def _match_affinity_phrases(tokens: list[tuple[str, str]]) -> list[tuple[int, int, str]]:
+    """Greedy longest-first whole-word phrase match; phrases never span a slot or separator."""
+    matches: list[tuple[int, int, str]] = []
+    n = len(tokens)
+    i = 0
+    while i < n:
+        if tokens[i][0] != "word":
+            i += 1
             continue
+        matched_phrase: Optional[tuple[str, ...]] = None
+        for phrase in _ALL_PHRASE_TUPLES:
+            L = len(phrase)
+            if i + L > n:
+                continue
+            if all(tokens[i + j][0] == "word" and tokens[i + j][1] == phrase[j] for j in range(L)):
+                matched_phrase = phrase
+                break
+        if matched_phrase is not None:
+            L = len(matched_phrase)
+            if matched_phrase not in _NEUTRAL_PHRASES:
+                matches.append((i, i + L - 1, " ".join(matched_phrase)))
+            i += L
         else:
-            last_kw = found[-1]
-        if last_kw not in allowed_kws:
+            i += 1
+    return matches
+
+
+def _check_slot_affinity(sentence: str) -> bool:
+    """Enforces the F1 bidirectional slot-affinity rule (6 tokens before, 3 tokens after)."""
+    tokens = _tokenize_sentence_for_affinity(sentence)
+    slot_positions = [(idx, val) for idx, (kind, val) in enumerate(tokens) if kind == "slot"]
+    if not slot_positions:
+        return True
+
+    kw_matches = _match_affinity_phrases(tokens)
+    all_kw_phrases = {phrase for _, _, phrase in kw_matches}
+
+    prev_slot_idx: Optional[int] = None
+    prev_family: Optional[str] = None
+    seen_families: set[str] = set()
+
+    for s_idx, slot_name in slot_positions:
+        entry = _slot_affinity_entry(slot_name)
+        if entry is None:
+            return False
+        fam = entry["family"]
+        near: frozenset[str] = entry["near"]
+        req: frozenset[str] = entry["sentence_requires"]
+
+        # Step 6: sentence-level requirement (if defined).
+        if req and not (all_kw_phrases & req):
             return False
 
-        prev_end = m.end()
-        prev_family_idx = fam_idx
+        # Step 2: inheritance when previous slot is in the same family and no outside keyword lies between.
+        if prev_family == fam and prev_slot_idx is not None:
+            between = [
+                phrase
+                for start, end, phrase in kw_matches
+                if start > prev_slot_idx and end < s_idx
+                and not (fam != "data" and phrase in _DATE_ONLY_PREPOSITIONS)
+            ]
+            if all(p in near for p in between):
+                prev_slot_idx = s_idx
+                seen_families.add(fam)
+                continue
+
+        # Natural parallel/parenthetical forms using slots whose own context was just established:
+        # 1) "lifts ... VaR from {{spike_baseline_var_99}} to {{spike_stressed_var_99}} ({{spike_increase_pct_99}})"
+        if fam == "spike_pct" and prev_family == "spike_var" and prev_slot_idx is not None and s_idx - prev_slot_idx <= 2:
+            prev_slot_idx = s_idx
+            prev_family = fam
+            seen_families.add(fam)
+            continue
+        # 2) "{{bt_95_breaches}} breaches ({{bt_95_rate_pct}} versus {{bt_95_expected_pct}} expected)"
+        if fam == "rate" and prev_family == "breaches" and prev_slot_idx is not None and s_idx - prev_slot_idx <= 3:
+            if any(tokens[k][0] == "word" and tokens[k][1] in ("versus", "vs") for k in range(s_idx + 1, min(len(tokens), s_idx + 3))):
+                prev_slot_idx = s_idx
+                prev_family = fam
+                seen_families.add(fam)
+                continue
+        # 3) Parallel "against {{limit_*}}" after an explicit "against the {{limit_*}} limit" in the same sentence.
+        if fam == "limit" and "limit" in seen_families and s_idx > 0 and tokens[s_idx - 1] == ("word", "against"):
+            prev_slot_idx = s_idx
+            prev_family = fam
+            seen_families.add(fam)
+            continue
+
+        # Determine clause bounds around `s_idx` using `,` / `;` / `:` separators (ignoring sep only
+        # when no keyword appears inside the slot's own clause so e.g. "breaches: {{bt_95_breaches}}" works).
+        def _has_kw_in_range(lo: int, hi: int) -> bool:
+            return any(
+                (not (fam != "data" and ph in _DATE_ONLY_PREPOSITIONS))
+                and ((en < s_idx and en >= lo) or (st > s_idx and st <= hi))
+                for st, en, ph in kw_matches
+            )
+
+        left_bound = max(0, s_idx - _WINDOW_BEFORE)
+        right_bound = min(len(tokens) - 1, s_idx + _WINDOW_AFTER)
+        # Do not let a separator cut off a label right before a colon/value pair like "breaches: {{x}}".
+        clause_left = left_bound
+        for k in range(s_idx - 1, left_bound - 1, -1):
+            if tokens[k][0] == "sep" and tokens[k][1] != ":":
+                clause_left = k + 1
+                break
+        clause_right = right_bound
+        for k in range(s_idx + 1, right_bound + 1):
+            if tokens[k][0] == "sep" or (tokens[k][0] == "word" and tokens[k][1] in ("and", "but", "while", "whereas")):
+                clause_right = k - 1
+                break
+        if _has_kw_in_range(clause_left, clause_right):
+            eff_left, eff_right = clause_left, clause_right
+        else:
+            eff_left, eff_right = left_bound, right_bound
+
+        # Step 3: bidirectional window (6 tokens before, 3 tokens after).
+        best_own: Optional[tuple[int, int]] = None   # (dist, side_rank: 0=before, 1=after)
+        best_other: Optional[tuple[int, int]] = None
+        for start, end, phrase in kw_matches:
+            if fam != "data" and phrase in _DATE_ONLY_PREPOSITIONS:
+                continue
+            if end < s_idx:
+                if end < eff_left:
+                    continue
+                dist = s_idx - end
+                side_rank = 0
+            elif start > s_idx:
+                if start > eff_right:
+                    continue
+                dist = start - s_idx
+                side_rank = 1
+            else:
+                continue
+
+            if phrase in near:
+                cand = (dist, side_rank)
+                if best_own is None or cand < best_own:
+                    best_own = cand
+            else:
+                cand = (dist, side_rank)
+                if best_other is None or cand < best_other:
+                    best_other = cand
+
+        # Step 5: require at least one own keyword, and nearest own not farther than nearest other.
+        if best_own is None:
+            return False
+        if best_other is not None:
+            if best_other[0] < best_own[0]:
+                return False
+            if best_other[0] == best_own[0] and best_other[1] == 0 and best_own[1] == 1:
+                return False
+
+        prev_slot_idx = s_idx
+        prev_family = fam
+        seen_families.add(fam)
 
     return True
 
@@ -545,19 +717,14 @@ def _check_slot_misbinding(sentence: str) -> bool:
     return True
 
 
-def ground_narrative(
+def diagnose_grounding(
     candidate: str,
     result: dict[str, Any],
     review: Optional[dict[str, Any]] = None,
-) -> Optional[str]:
-    """Fail-closed slot-based validator.
-
-    The LLM writes prose referencing figures exclusively via `{{slot_name}}` placeholders
-    from `build_slot_table`. Any unknown slot, unmasked digit, number word, `"percent"`/`"pct"`,
-    or confidence-level slot misbinding rejects the narrative and returns `None`.
-    """
+) -> tuple[Optional[str], Optional[str]]:
+    """Fail-closed slot-based validator returning `(substituted_text, None)` or `(None, rule_name)`."""
     if not candidate or not candidate.strip():
-        return None
+        return None, "empty"
 
     slots = build_slot_table(result, review)
     meta = result.get("meta") or {}
@@ -568,11 +735,10 @@ def ground_narrative(
     for m in raw_slots:
         name = m.group(1).strip()
         if not _VALID_SLOT_NAME_RE.match(name) or name not in slots:
-            return None
-    # Reject stray unmatched braces (e.g. unclosed "{{" or orphan "}}").
+            return None, "unknown_slot"
     without_valid_slots = _SLOT_TOKEN_RE.sub(" __SLOT__ ", candidate)
     if "{" in without_valid_slots or "}" in without_valid_slots:
-        return None
+        return None, "malformed_brace"
 
     # 2. Mask allowed material in a working copy.
     masked = without_valid_slots
@@ -595,7 +761,6 @@ def ground_narrative(
         if ticker:
             masked = re.sub(rf"\b{re.escape(str(ticker))}\b", " __TICKER__ ", masked)
 
-    # Structural phrases derived strictly from the real counts in `result`.
     var_d = result.get("var") or {}
     if var_d:
         first_row = next(iter(var_d.values()))
@@ -626,32 +791,42 @@ def ground_narrative(
 
     # 3. Reject any remaining digit, Unicode numeric char, non-ASCII letter, or banned quantity word.
     if re.search(r"\d", masked):
-        return None
+        return None, "digit_or_word"
     for ch in masked:
         if unicodedata.category(ch).startswith("N"):
-            return None
+            return None, "digit_or_word"
         if ord(ch) > 127 and ch not in _ALLOWED_NON_ASCII and unicodedata.category(ch).startswith("L"):
-            return None
+            return None, "digit_or_word"
     if _FRACTION_THIRD_RE.search(masked):
-        return None
+        return None, "digit_or_word"
     if _BANNED_NUMBER_WORDS_RE.search(masked):
-        return None
+        return None, "digit_or_word"
 
-    # 4. Misbinding + E1 slot-affinity guards inside each sentence.
+    # 4. Misbinding + F1 slot-affinity guards inside each sentence.
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", candidate):
         if not _check_slot_misbinding(sentence):
-            return None
+            return None, "confidence_misbinding"
         if not _check_slot_affinity(sentence):
-            return None
+            return None, "affinity"
 
     # 5. Substitute every slot with its verified formatted value.
     substituted = _SLOT_TOKEN_RE.sub(lambda m: slots[m.group(1).strip()], candidate)
 
     # 6. Second gate (defence in depth).
     if not check_narrative_grounding(substituted, result, review):
-        return None
+        return None, "second_gate"
 
-    return substituted
+    return substituted, None
+
+
+def ground_narrative(
+    candidate: str,
+    result: dict[str, Any],
+    review: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
+    """Fail-closed slot-based validator returning substituted prose or `None`."""
+    grounded, _ = diagnose_grounding(candidate, result, review)
+    return grounded
 
 
 def check_narrative_grounding(

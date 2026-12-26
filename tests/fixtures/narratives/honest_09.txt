@@ -1,0 +1,1 @@
+Using a 250-day window across {{n_returns}} trading days from {{data_start}} through {{data_end}}, the model tracks daily risk.

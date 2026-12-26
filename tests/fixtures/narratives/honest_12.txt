@@ -1,0 +1,1 @@
+Under {{scenario_1_name}}, portfolio stress P&L is {{scenario_1_pnl}} ({{scenario_1_pnl_pct}}).

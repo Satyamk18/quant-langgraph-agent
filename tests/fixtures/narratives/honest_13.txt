@@ -1,0 +1,1 @@
+Under {{scenario_2_name}}, the drawdown shock produces {{scenario_2_pnl}}, or {{scenario_2_pnl_pct}} of notional.

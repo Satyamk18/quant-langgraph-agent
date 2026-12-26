@@ -1,0 +1,1 @@
+On a portfolio valued at {{portfolio_value}}, the 95% Monte Carlo VaR is {{var_95_monte_carlo}}.

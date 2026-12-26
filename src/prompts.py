@@ -181,6 +181,10 @@ Rules:
    Never type a digit, a number word (one, two, twelve, hundred, thousand...), "percent", or a k/m suffix yourself.
    You may write the literals 95%, 99%, 1-day, and the window and lookback labels shown in FACTS.
    Do not count or enumerate (no "three breaches", "twice", "a dozen"); use a slot or describe qualitatively.
+   Always place each slot next to the words that name it, for example "the 95% parametric VaR is {{var_95_parametric}}",
+   "{{bt_95_breaches}} breaches over {{bt_95_tested}} tested days", "the Kupiec p-value was {{bt_95_kupiec_p}}".
+   Never use a slot for a different quantity than its name says, and name the test (Kupiec, Christoffersen,
+   conditional coverage) whenever you quote a p-value.
 2. Cover: key drivers comparing historical vs parametric vs Monte Carlo (fat tails, sample size, and that MC
    uses sample mean while parametric uses zero mean); stress/correlation-spike takeaway (noting that stressed
    VaR can fall when baseline average correlation already >= rho); backtest calibration & breach clustering

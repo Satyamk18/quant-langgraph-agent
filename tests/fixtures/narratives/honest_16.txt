@@ -1,0 +1,1 @@
+Portfolio 95% VaR represents {{var95_pct_of_value}} of NAV against a maximum limit of {{limit_var95_pct}}.

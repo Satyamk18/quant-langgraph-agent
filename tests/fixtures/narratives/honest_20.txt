@@ -1,0 +1,1 @@
+First, the three methods differ in how they treat drift; VaR is a quantile threshold, not a worst-case loss, and normality understates tail risk.
