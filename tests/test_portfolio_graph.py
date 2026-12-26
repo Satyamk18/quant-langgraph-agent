@@ -351,7 +351,7 @@ def test_old_checkpoint_without_portfolio_keys_resumes(monkeypatch, tmp_path):
         (
             "VaR for AAPL and MSFT with weights 70 and 20",
             '{"tickers": ["AAPL", "MSFT"], "weights": [0.7, 0.2]}',
-            ["weights", "0.9000", "clarify"],
+            ["weights", "0.9000", "restate"],
         ),
         (
             "VaR for AAPL and MSFT over 20 years",
@@ -378,6 +378,36 @@ def test_t3_human_readable_validation_errors(monkeypatch, query, bad_json, expec
     assert "errors.pydantic.dev" not in err
     for sub in expected_substrings:
         assert sub in err, f"Expected {sub!r} in {err!r}"
+
+
+def test_b1_no_repeated_hints_or_duplicate_field_prefix(monkeypatch):
+    monkeypatch.setattr(
+        graph_mod,
+        "get_llm",
+        lambda temperature=0.0: _RouterStubLLM('{"tickers": ["AAPL", "MSFT"], "weights": [0.7, 0.2]}', "unused"),
+    )
+    w_err = graph_mod.parse_portfolio_node({"query": "VaR for AAPL and MSFT weights 70 and 20"})["portfolio_error"]
+    assert "\n" not in w_err
+    assert w_err.lower().count("restate") == 1
+    assert "please clarify" not in w_err.lower() or "please restate" not in w_err.lower()
+
+    monkeypatch.setattr(
+        graph_mod,
+        "get_llm",
+        lambda temperature=0.0: _RouterStubLLM('{"tickers": ["AAPL", "MSFT"], "lookback_years": 20}', "unused"),
+    )
+    lb_err = graph_mod.parse_portfolio_node({"query": "VaR for AAPL and MSFT over 20 years"})["portfolio_error"]
+    assert not lb_err.startswith("lookback_years: lookback_years")
+    assert "lookback_years" in lb_err
+    assert "between 1 and 15" in lb_err
+
+    monkeypatch.setattr(
+        graph_mod,
+        "get_llm",
+        lambda temperature=0.0: _RouterStubLLM('{"tickers": ["AAPL", "MSFT"], "corr_rho": 1.7}', "unused"),
+    )
+    rho_err = graph_mod.parse_portfolio_node({"query": "VaR for AAPL and MSFT corr_rho 1.7"})["portfolio_error"]
+    assert "corr_rho" in rho_err
 
 
 # ==================== T1: TICKER GROUNDING FOR SHORT / STOP WORDS ====================

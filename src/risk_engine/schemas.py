@@ -12,11 +12,20 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9]{0,9}([.\-][A-Z0-9]{1,3})?$")
 
 
+_TRAILING_HINT_RE = re.compile(
+    r"\s*Please\s+(?:clarify|restate)[^.]*\.?\s*$",
+    re.IGNORECASE,
+)
+
+
 def format_validation_error(exc: Exception) -> str:
     """Formats a pydantic ValidationError into a single clean user-facing line."""
     if not isinstance(exc, ValidationError):
         single = " ".join(str(exc).split())
-        return f"{single} Please restate your portfolio."
+        single = _TRAILING_HINT_RE.sub("", single).strip()
+        if single and not single.endswith("."):
+            single += "."
+        return f"{single} Please restate your portfolio.".strip()
 
     parts: list[str] = []
     for err in exc.errors():
@@ -25,14 +34,16 @@ def format_validation_error(exc: Exception) -> str:
         if msg.startswith("Value error, "):
             msg = msg[len("Value error, ") :].strip()
         msg = " ".join(msg.split())
+        msg = _TRAILING_HINT_RE.sub("", msg).strip()
         if loc:
-            parts.append(f"{loc}: {msg}")
+            if msg.lower().startswith(loc.lower()):
+                parts.append(msg)
+            else:
+                parts.append(f"{loc}: {msg}")
         else:
             parts.append(msg)
-    joined = "; ".join(parts) if parts else "Invalid portfolio specification."
-    if not joined.endswith("."):
-        joined += "."
-    return f"{joined} Please restate your portfolio."
+    joined = "; ".join(p.rstrip(".") for p in parts if p) if parts else "Invalid portfolio specification"
+    return f"{joined}. Please restate your portfolio."
 
 
 def validate_ticker_symbol(raw: str) -> str:
