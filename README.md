@@ -258,15 +258,19 @@ python main.py --var --offline --tickers AAPL,GOOGL,MSFT --weights 0.4,0.35,0.25
 
 ### Slot-Based Narrative Grounding
 - All portfolio risk numbers are rendered in **deterministic tables** directly from the engine result.
-- Qualitative LLM commentary must reference every figure strictly via named slots (`{{slot_name}}`) from `build_slot_table`. `ground_narrative()` rejects unknown slots, unmasked digits, number words (`zero`–`twenty`, tens, `hundred`, `thousand`, `million`, `billion`, `dozen`, `once`, `twice`, `thrice`), `"percent"`/`"pct"`, and `_95_`/`_99_` confidence misbinding — failing closed to the verified deterministic template report.
+- Qualitative LLM commentary must write in **English** and reference every figure strictly via named slots (`{{slot_name}}`) from `build_slot_table`.
+- `ground_narrative()` enforces **fail-closed** checks: unknown slots, stray braces, unmasked digits, Unicode numeric characters (`½`, `²`, etc.), non-ASCII letters outside an explicit finance/typography allow-list (`ρ μ σ Σ → — – ’ ‘ “ ” … ≥ ≤ ≈ × ± · • § °`), ordinals `fourth`–`hundredth` (`first`, `second`, `third` remain allowed as discourse markers), fractions/multipliers (`half`, `quarter`, `*fold`, `a/one/two third`), `"percent"`/`"pct"`, `_95_`/`_99_` confidence misbinding, and **nearest-preceding-keyword slot affinity** (`_SLOT_AFFINITY`). Any failure falls back to the verified deterministic template report.
 
 ### Assumptions, Limitations & Model Risk
 - **1-day horizon only** (multi-day requests are flagged under `unsupported` and run at 1 day).
+- **Completed sessions only:** `_drop_incomplete_session()` drops today's US intraday bar when fetched before 16:30 `America/New_York` (using `tzdata`) so partial bars are never cached. Consequently, `as_of` can lag by one session until the 12-hour cache TTL expires after the close.
+- **Share-class tickers:** Dot-separated symbols such as `BRK.B` and `BF.B` are mapped to Yahoo Finance's hyphenated form (`BRK-B`, `BF-B`) for downloads and share one cache key; specifying both `BRK.B` and `BRK-B` in the same portfolio is rejected as a duplicate.
 - **Simple daily returns** with daily rebalancing (`r_p = w^T r`); **long-only** weights (shorts rejected in v1).
 - **Mean convention & CRO policy:** Monte Carlo uses the sample mean while Parametric VaR uses zero mean (`μ = 0`); the CRO limit check compares the **maximum** across methods against each limit.
 - **Normality & constant correlation**: Parametric and Gaussian Monte Carlo VaR/ES understate fat-tail risk; Historical VaR depends on the chosen lookback window.
 - **Backtest caveats:** Rolling 99% historical VaR is noisy on short windows (`window × 0.01` tail days per window); Kupiec power depends on total tested days (`n_tested × 0.01` expected breaches); Christoffersen is a **first-order** independence test and can miss non-adjacent breach clustering.
 - **No liquidity or transaction-cost modeling**; VaR is a quantile threshold, **not** a worst-case loss.
+- **Quantity filter caveat:** ASCII Roman numerals (for example `"XL"`) are not detected by the quantity filter.
 - **Ticker grounding caveat:** In an all-caps query, a 3-letter word such as `"ON"` cannot be distinguished from a ticker symbol (e.g., ON Semiconductor). Always verify the **Interpreted Portfolio** line printed at the top of the risk memo.
 - **Price cache**: Hashed CSVs under `data/price_cache/` (12h TTL only when `end` is within the last 2 days). Caches for pinned historical windows are exempt from the freshness TTL, **but** remain subject to retention eviction (`ALPHA_CACHE_MAX_AGE_DAYS=30`, `ALPHA_CACHE_MAX_FILES=200`); reading a cached file refreshes its mtime and files used in the active call are protected. Setting `ALPHA_CACHE_MAX_AGE_DAYS=0` evicts every unprotected cache file, while offline users with pinned caches should set `ALPHA_CACHE_MAX_AGE_DAYS=-1`.
 
