@@ -61,16 +61,29 @@ def _is_cache_fresh(path: Path, end: str, ttl_hours: float, offline: bool) -> bo
     return age_hours <= ttl_hours
 
 
+def _read_int_or_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("Invalid %s=%r; using default %s.", name, raw, default)
+        return default
+
+
 def cleanup_price_cache(
     cache_dir: str | Path = DEFAULT_CACHE_DIR,
     *,
-    max_age_days: float = DEFAULT_CACHE_MAX_AGE_DAYS,
-    max_files: int = DEFAULT_CACHE_MAX_FILES,
+    max_age_days: Optional[float] = None,
+    max_files: Optional[int] = None,
+    protect: Optional[set[Path]] = None,
 ) -> int:
     """Evicts expired or excess hashed CSV cache files so disk usage stays bounded.
 
     Removes ``.csv`` files older than ``max_age_days`` and trims oldest files if
-    more than ``max_files`` remain. Never deletes active temporary files.
+    more than ``max_files`` remain. A limit of ``-1`` disables that eviction rule.
+    Paths in ``protect`` are never removed. Never deletes active temporary files.
 
     Returns:
         Number of cache files removed.
@@ -79,19 +92,32 @@ def cleanup_price_cache(
     if not root.exists():
         return 0
 
+    resolved_max_age = (
+        max_age_days
+        if max_age_days is not None
+        else _read_int_or_float_env("ALPHA_CACHE_MAX_AGE_DAYS", DEFAULT_CACHE_MAX_AGE_DAYS)
+    )
+    resolved_max_files = (
+        max_files
+        if max_files is not None
+        else int(_read_int_or_float_env("ALPHA_CACHE_MAX_FILES", float(DEFAULT_CACHE_MAX_FILES)))
+    )
+    protected_resolved = {p.resolve() for p in (protect or set())}
+
     now = time.time()
-    max_age_sec = max_age_days * 86400.0
+    max_age_sec = resolved_max_age * 86400.0
     removed = 0
     entries: list[tuple[float, Path]] = []
 
     for p in root.iterdir():
         if not p.is_file() or p.suffix != ".csv" or p.name.startswith(".tmp_price_"):
             continue
+        is_protected = p.resolve() in protected_resolved
         try:
             mtime = p.stat().st_mtime
         except OSError:
             continue
-        if max_age_days >= 0 and (now - mtime) > max_age_sec:
+        if not is_protected and resolved_max_age >= 0 and (now - mtime) > max_age_sec:
             try:
                 p.unlink()
                 removed += 1
@@ -100,12 +126,18 @@ def cleanup_price_cache(
         else:
             entries.append((mtime, p))
 
-    if max_files >= 0 and len(entries) > max_files:
+    if resolved_max_files >= 0 and len(entries) > resolved_max_files:
         entries.sort(key=lambda item: item[0])  # oldest first
-        for _, p in entries[: len(entries) - max_files]:
+        excess = len(entries) - resolved_max_files
+        for _, p in entries:
+            if excess <= 0:
+                break
+            if p.resolve() in protected_resolved:
+                continue
             try:
                 p.unlink()
                 removed += 1
+                excess -= 1
             except OSError:
                 pass
 
@@ -137,7 +169,7 @@ def _atomic_write_series_csv(series: pd.Series, target_path: Path) -> None:
         raise
 
 
-def _read_cached_series(path: Path, ticker: str) -> pd.Series:
+def _read_cached_series(path: Path, ticker: str, *, touch_mtime: bool = True) -> pd.Series:
     df = pd.read_csv(path, index_col=0, parse_dates=True)
     if df.empty:
         raise DataError(f"Cached price file for {ticker} is empty.")
@@ -148,6 +180,11 @@ def _read_cached_series(path: Path, ticker: str) -> pd.Series:
         s.index = s.index.tz_localize(None)
     s.index.name = "Date"
     s.name = ticker
+    if touch_mtime:
+        try:
+            os.utime(path)
+        except OSError:
+            pass
     return s
 
 
@@ -252,13 +289,17 @@ def fetch_price_history(
     )
 
     cached_series: dict[str, pd.Series] = {}
+    used_paths: set[Path] = set()
     misses: list[str] = []
 
+    is_historical_window = (date.today() - date.fromisoformat(end)).days > 2
     for t in norm_tickers:
         cpath = _cache_file_path(t, start, end, cache_dir)
+        used_paths.add(cpath)
         if _is_cache_fresh(cpath, end, ttl_hours, is_offline):
             try:
-                s = _read_cached_series(cpath, t)
+                # Only refresh mtime for pinned historical windows so recent windows keep accurate TTL age
+                s = _read_cached_series(cpath, t, touch_mtime=is_historical_window)
                 if not s.empty:
                     cached_series[t] = s
                     continue
@@ -305,7 +346,7 @@ def fetch_price_history(
             _atomic_write_series_csv(s, _cache_file_path(t, start, end, cache_dir))
             cached_series[t] = s
 
-        cleanup_price_cache(cache_dir)
+        cleanup_price_cache(cache_dir, protect=used_paths)
 
     max_len = max(len(s) for s in cached_series.values())
     joined = pd.concat([cached_series[t] for t in norm_tickers], axis=1, join="inner")

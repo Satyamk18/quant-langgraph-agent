@@ -131,3 +131,69 @@ def test_cleanup_price_cache_evicts_old_and_excess(tmp_path) -> None:
     assert removed == 3
     assert not old_file.exists()
     assert sorted(p.name for p in tmp_path.glob("*.csv")) == ["f2.csv", "f3.csv"]
+
+
+def test_t6_cache_protect_mtime_touch_and_env_limits(tmp_path, monkeypatch) -> None:
+    from src.risk_engine.market_data import _read_cached_series
+
+    now = time.time()
+    # 1. File older than age limit in `protect` survives
+    pinned = tmp_path / "pinned.csv"
+    pinned.write_text("Date,price\n2020-01-02,100.0\n2020-01-03,101.0\n", encoding="utf-8")
+    os.utime(pinned, (now - 90 * 86400, now - 90 * 86400))
+
+    stale = tmp_path / "stale.csv"
+    stale.write_text("Date,price\n2020-01-02,50.0\n", encoding="utf-8")
+    os.utime(stale, (now - 90 * 86400, now - 90 * 86400))
+
+    removed = cleanup_price_cache(tmp_path, max_age_days=30.0, max_files=200, protect={pinned})
+    assert removed == 1
+    assert pinned.exists()
+    assert not stale.exists()
+
+    # 2. Reading a cached file refreshes its modification time (best-effort)
+    before_mtime = pinned.stat().st_mtime
+    _read_cached_series(pinned, "AAPL")
+    assert pinned.stat().st_mtime > before_mtime + 1000
+
+    # 3. ALPHA_CACHE_MAX_AGE_DAYS=-1 disables age eviction; ALPHA_CACHE_MAX_FILES=2 trims oldest
+    monkeypatch.setenv("ALPHA_CACHE_MAX_AGE_DAYS", "-1")
+    monkeypatch.setenv("ALPHA_CACHE_MAX_FILES", "2")
+    extra_files = []
+    for i in range(3):
+        p = tmp_path / f"k{i}.csv"
+        p.write_text("Date,price\n2020-01-02,100.0\n", encoding="utf-8")
+        ts = now - (100 - i) * 86400  # all older than 30d
+        os.utime(p, (ts, ts))
+        extra_files.append(p)
+    # 4 files total (pinned + k0, k1, k2); age disabled so only count trims to 2 newest (pinned, k2)
+    removed2 = cleanup_price_cache(tmp_path)
+    assert removed2 == 2
+    assert pinned.exists()
+    assert extra_files[2].exists()
+
+    # 4. Both -1 disables all eviction
+    monkeypatch.setenv("ALPHA_CACHE_MAX_AGE_DAYS", "-1")
+    monkeypatch.setenv("ALPHA_CACHE_MAX_FILES", "-1")
+    os.utime(pinned, (now - 200 * 86400, now - 200 * 86400))
+    assert cleanup_price_cache(tmp_path) == 0
+    assert pinned.exists()
+
+
+def test_t6_old_seeded_cache_survives_online_run_using_it(tmp_path) -> None:
+    """90-day-old pinned historical cache used in an online run must NOT be evicted."""
+    start, end = "2019-01-02", "2024-12-31"
+    dates = pd.bdate_range("2023-01-02", periods=120)
+    aapl = pd.Series(np.linspace(100, 150, 120), index=dates, name="price")
+    aapl_path = _cache_file_path("AAPL", start, end, tmp_path)
+    aapl.to_frame().to_csv(aapl_path)
+    old_ts = time.time() - 90 * 86400
+    os.utime(aapl_path, (old_ts, old_ts))
+
+    raw_msft = pd.DataFrame({"Close": np.linspace(200, 260, 120)}, index=dates)
+    with patch("yfinance.download", return_value=raw_msft):
+        df, src = fetch_price_history(["AAPL", "MSFT"], start, end, cache_dir=tmp_path, offline=False)
+
+    assert src == "Mixed (cache + live)"
+    assert aapl_path.exists()
+    assert len(df) == 120
