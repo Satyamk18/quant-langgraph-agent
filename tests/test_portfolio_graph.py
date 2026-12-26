@@ -109,7 +109,7 @@ def test_portfolio_graph_valid_path_and_grounded_narrative(monkeypatch, tmp_path
         assert out["portfolio_review"]["limit_status"] in ("WITHIN_LIMITS", "LIMIT_BREACH")
         assert "Portfolio Risk Officer Governance Scorecard" in out["final_report"]
         assert "Interpreted Portfolio:" in out["final_report"]
-        assert "low statistical power" in out["final_report"].lower()
+        assert "expected breaches here" in out["final_report"].lower()
         assert "sample mean" in out["final_report"].lower()
         assert "zero mean" in out["final_report"].lower()
         assert "equal or fall below baseline" in out["final_report"].lower()

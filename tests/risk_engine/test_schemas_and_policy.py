@@ -191,6 +191,24 @@ def test_t5_no_always_on_rolling_99_warning_and_dynamic_window_note(golden_price
     assert "1000-day" in tables_1000 and "10.0" in tables_1000
 
 
+def test_b2_separate_rolling_noise_and_kupiec_power_notes(golden_prices: pd.DataFrame) -> None:
+    from src.risk_engine.formatting import render_deterministic_tables
+
+    spec = PortfolioSpec(tickers=["AAPL", "GOOGL", "MSFT"], weights=[0.4, 0.35, 0.25])
+    res = analyze_portfolio(spec, prices=golden_prices, options=RiskRunOptions(mc_simulations=5_000, backtest_window=250))
+    ev = evaluate_policy(res)
+    tables = render_deterministic_tables(res, ev)
+    assert "2.5" in tables
+    assert "12.6" in tables
+    assert "tail days per window" in tables.lower()
+    assert "expected breaches here" in tables.lower()
+
+    res_1000 = analyze_portfolio(spec, prices=golden_prices, options=RiskRunOptions(mc_simulations=5_000, backtest_window=1000))
+    ev_1000 = evaluate_policy(res_1000)
+    tables_1000 = render_deterministic_tables(res_1000, ev_1000)
+    assert "10.0" in tables_1000
+
+
 def test_christoffersen_clustering_warning_and_interpreted_portfolio() -> None:
     res = _base_result()
     res["meta"]["n_returns"] = 1259

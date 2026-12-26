@@ -489,12 +489,25 @@ def render_deterministic_tables(result: dict[str, Any], review: dict[str, Any]) 
 
     bt_window = int(bt.get("window", meta.get("backtest_window", 250)))
     bt_tail_99 = bt_window * 0.01
+    bt_99 = (bt.get("results") or {}).get("0.99") if not bt.get("skipped") else None
+    if bt_99 and bt_99.get("n_tested") is not None:
+        bt_tested_99 = int(bt_99["n_tested"])
+        kupiec_power_line = (
+            f"- **Kupiec power at 99%**: Kupiec's power at 99% depends on the number of tested days "
+            f"(about {bt_tested_99 * 0.01:.1f} expected breaches here)."
+        )
+    else:
+        kupiec_power_line = (
+            "- **Kupiec power at 99%**: Kupiec's power at 99% depends on the number of tested days "
+            "(backtest skipped for this sample)."
+        )
     lines.extend([
         "",
         "#### Modelling Limits & Conventions",
         "- VaR is a quantile threshold, **not** a worst-case loss; normal assumptions understate fat-tail risk.",
         "- **Monte Carlo uses the sample mean (μ)** while **Parametric VaR uses zero mean (μ = 0)**, so positive drift lowers MC VaR relative to Parametric VaR.",
-        f"- **Kupiec POF has low statistical power at 99%**: a {bt_window}-day window ≈ {bt_tail_99:.1f} expected 99% tail days.",
+        f"- **Rolling 99% historical VaR noise**: the rolling 99% historical VaR is estimated from about {bt_tail_99:.1f} tail days per window ({bt_window}-day window), so it is noisy.",
+        kupiec_power_line,
         "- **Correlation spike direction**: when baseline average correlation already meets or exceeds target ρ, stressed VaR can equal or fall below baseline.",
     ])
     if meta.get("assumptions"):
