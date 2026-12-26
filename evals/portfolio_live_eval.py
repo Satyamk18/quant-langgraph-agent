@@ -103,6 +103,8 @@ def run_live_eval(repetitions: int = 3) -> dict:
     silent_drops = 0
     fallbacks = 0
     narrative_runs = 0
+    fallback_reasons: dict[str, int] = {}
+    rejected_rows: list[dict] = []
 
     with patch.object(graph_mod, "run_portfolio_risk", _fixture_runner(prices)):
         for rep in range(1, repetitions + 1):
@@ -162,25 +164,46 @@ def run_live_eval(repetitions: int = 3) -> dict:
 
                 # Exercise narrative synthesis & slot grounding when tickers are in the offline fixture
                 if spec and not err and all(t in prices.columns for t in spec["tickers"]):
+                    from src.prompts import PORTFOLIO_REPORT_PROMPT
+                    from src.risk_engine.formatting import build_facts_block, diagnose_grounding
+                    from langchain_core.messages import HumanMessage, SystemMessage
+
                     eng = graph_mod.portfolio_risk_engine_node({"portfolio_spec": spec, "portfolio_error": None})
                     if not eng.get("portfolio_error"):
                         rev = graph_mod.portfolio_risk_officer_node({"portfolio_result": eng["portfolio_result"], "ticker": spec["tickers"][0]})
-                        rep_out = graph_mod.synthesize_portfolio_report_node(
-                            {
-                                "query": case["query"],
-                                "portfolio_result": eng["portfolio_result"],
-                                "portfolio_review": rev["portfolio_review"],
-                                "portfolio_error": None,
-                            }
-                        )
-                        fell_back = "Narrative replaced by verified deterministic template" in rep_out["final_report"]
+                        facts = build_facts_block(eng["portfolio_result"], rev["portfolio_review"])
+                        llm = graph_mod.get_llm(temperature=0.2)
+                        resp = llm.invoke([
+                            SystemMessage(content=PORTFOLIO_REPORT_PROMPT),
+                            HumanMessage(content=f"FACTS:\n{facts}\n\nUser Question: {case['query']}"),
+                        ])
+                        candidate = graph_mod.extract_text_content(resp.content)
+                        grounded, reason = diagnose_grounding(candidate, eng["portfolio_result"], rev["portfolio_review"])
+                        fell_back = grounded is None
                         rec["template_fallback"] = fell_back
+                        rec["fallback_reason"] = reason
                         narrative_runs += 1
                         if fell_back:
                             fallbacks += 1
+                            reason_key = reason or "unknown"
+                            fallback_reasons[reason_key] = fallback_reasons.get(reason_key, 0) + 1
+                            rejected_rows.append({
+                                "model": model_name,
+                                "rep": rep,
+                                "id": case["id"],
+                                "reason": reason_key,
+                                "candidate": candidate,
+                            })
 
                 rec["ok"] = ok
                 records.append(rec)
+
+    if rejected_rows:
+        out_path = Path(__file__).resolve().parent / "out" / "rejected_narratives.jsonl"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("a", encoding="utf-8") as fh:
+            for row in rejected_rows:
+                fh.write(json.dumps(row) + "\n")
 
     summary = {
         "model": model_name,
@@ -192,6 +215,7 @@ def run_live_eval(repetitions: int = 3) -> dict:
         "narrative_runs": narrative_runs,
         "template_fallbacks": fallbacks,
         "template_fallback_rate": round(fallbacks / narrative_runs, 4) if narrative_runs else 0.0,
+        "fallback_reasons": fallback_reasons,
         "records": records,
     }
     return summary

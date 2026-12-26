@@ -161,38 +161,26 @@ def run_offline_portfolio_eval() -> dict:
     golden_rev = evaluate_policy(golden_res)
 
     corpus_dir = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "narratives"
-    accept_files = sorted(corpus_dir.glob("accept_*.txt"))
-    accept_fallbacks = sum(
-        1 for f in accept_files if ground_narrative(f.read_text(encoding="utf-8"), golden_res, golden_rev) is None
+    honest_files = sorted(corpus_dir.glob("honest_*.txt")) + sorted(corpus_dir.glob("accept_*.txt"))
+    reject_files = sorted(corpus_dir.glob("reject_*.txt"))
+    honest_accepted = sum(
+        1 for f in honest_files if ground_narrative(f.read_text(encoding="utf-8").strip(), golden_res, golden_rev) is not None
     )
-    leak_cases = [
-        "The 95% VaR was exceeded 40 times.",
-        "On 40 occasions the loss exceeded the 95% VaR.",
-        "The 95% breach rate was about 3 percent.",
-        "Historical 99% VaR is about twelve thousand dollars.",
-        "Average pairwise correlation is 0.95.",
-        "The analysis uses 800 data points.",
-        "Monte Carlo used 10,000 simulations.",
-        "The 95% parametric VaR is {{var_99_parametric}}.",
-        "The 95% VaR is {{var_95_unknown}}.",
-    ]
-    leak_fallbacks = sum(1 for t in leak_cases if ground_narrative(t, golden_res, golden_rev) is None)
+    honest_acceptance_rate = (honest_accepted / len(honest_files)) if honest_files else 0.0
+    reject_leaks = sum(
+        1 for f in reject_files if ground_narrative(f.read_text(encoding="utf-8").strip(), golden_res, golden_rev) is not None
+    )
 
     grounding_fallbacks = sum(1 for r in results if r.get("template_fallback"))
     return {
         "total": len(results),
         "passed": passed,
         "grounding_fallbacks": grounding_fallbacks,
-        "accept_corpus": {
-            "total": len(accept_files),
-            "fallbacks": accept_fallbacks,
-            "fallback_rate": (accept_fallbacks / len(accept_files)) if accept_files else 0.0,
-        },
-        "leak_cases": {
-            "total": len(leak_cases),
-            "fallbacks": leak_fallbacks,
-            "fallback_rate": leak_fallbacks / len(leak_cases),
-        },
+        "honest_total": len(honest_files),
+        "honest_accepted": honest_accepted,
+        "honest_acceptance_rate": round(honest_acceptance_rate, 4),
+        "reject_total": len(reject_files),
+        "reject_leaks": reject_leaks,
         "results": results,
     }
 
@@ -200,4 +188,9 @@ def run_offline_portfolio_eval() -> dict:
 if __name__ == "__main__":
     summary = run_offline_portfolio_eval()
     print(json.dumps(summary, indent=2))
-    sys.exit(0 if summary["passed"] == summary["total"] else 1)
+    ok = (
+        summary["passed"] == summary["total"]
+        and summary["reject_leaks"] == 0
+        and summary["honest_acceptance_rate"] >= 0.90
+    )
+    sys.exit(0 if ok else 1)
