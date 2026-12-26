@@ -16,9 +16,13 @@ from mcp.server.mcpserver import MCPServer
 from src.tools.financial_data import fetch_financial_metrics
 from src.tools.executor import execute_backtest_code
 from src.tools.portfolio_risk import run_portfolio_risk
+from src.risk_engine.market_data import DataError
+from src.risk_engine.policy import evaluate_policy
 from src.risk_engine.schemas import PortfolioSpec
 from src.rag.vectorstore import query_filings
-from src.observability import flush_traces, trace_span
+from src.observability import flush_traces, get_logger, trace_span
+
+_mcp_logger = get_logger("mcp")
 
 # Initialize MCP Server
 server = MCPServer(
@@ -123,10 +127,14 @@ def analyze_portfolio_risk(
                 shocks=shocks,
                 corr_rho=corr_rho,
             )
-            result = run_portfolio_risk(spec)
-            return json.dumps(result, indent=2)
-    except Exception as e:
-        return json.dumps({"error": f"Portfolio risk analysis failed: {str(e)}"})
+            result = run_portfolio_risk(spec, include_plots=False)
+            review = evaluate_policy(result)
+            return json.dumps({**result, "review": review}, indent=2)
+    except (DataError, ValueError) as e:
+        return json.dumps({"error": str(e)})
+    except Exception:
+        _mcp_logger.exception("Unexpected error in analyze_portfolio_risk MCP tool")
+        return json.dumps({"error": "Internal portfolio risk engine error. Check server logs for details."})
     finally:
         flush_traces()
 

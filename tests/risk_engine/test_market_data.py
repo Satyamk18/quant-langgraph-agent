@@ -15,6 +15,7 @@ from src.risk_engine.market_data import (
     DataError,
     _cache_file_path,
     _extract_price_frame,
+    cleanup_price_cache,
     compute_returns,
     fetch_price_history,
 )
@@ -109,3 +110,24 @@ def test_inner_join_shortening_note_and_min_returns_floor(tmp_path) -> None:
 
     with pytest.raises(DataError, match="100"):
         compute_returns(prices.iloc[:50])
+
+
+def test_cleanup_price_cache_evicts_old_and_excess(tmp_path) -> None:
+    now = time.time()
+    old_file = tmp_path / "old.csv"
+    old_file.write_text("date,price\n2020-01-01,100\n", encoding="utf-8")
+    os.utime(old_file, (now - 40 * 86400, now - 40 * 86400))
+
+    kept = []
+    for idx in range(4):
+        p = tmp_path / f"f{idx}.csv"
+        p.write_text("date,price\n2024-01-01,100\n", encoding="utf-8")
+        ts = now - (4 - idx) * 60
+        os.utime(p, (ts, ts))
+        kept.append(p)
+
+    # Evict old.csv (age > 30d) + oldest 2 files (max_files=2)
+    removed = cleanup_price_cache(tmp_path, max_age_days=30.0, max_files=2)
+    assert removed == 3
+    assert not old_file.exists()
+    assert sorted(p.name for p in tmp_path.glob("*.csv")) == ["f2.csv", "f3.csv"]

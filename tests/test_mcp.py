@@ -76,23 +76,37 @@ async def test_mcp_analyze_portfolio_risk_offline(monkeypatch):
     from tests.risk_engine.conftest import FIXTURE_PRICES_PATH
 
     prices = pd.read_csv(FIXTURE_PRICES_PATH, index_col=0, parse_dates=True)
-    monkeypatch.setattr(
-        mcp_mod,
-        "run_portfolio_risk",
-        lambda spec: analyze_portfolio(spec, prices=prices, options=RiskRunOptions(mc_simulations=5_000)),
-    )
+    seen_include_plots = []
+
+    def _fake_runner(spec, *, include_plots=True, **kwargs):
+        seen_include_plots.append(include_plots)
+        return analyze_portfolio(spec, prices=prices, options=RiskRunOptions(mc_simulations=5_000))
+
+    monkeypatch.setattr(mcp_mod, "run_portfolio_risk", _fake_runner)
 
     res = await server.call_tool(
         "analyze_portfolio_risk",
         {"tickers": ["AAPL", "GOOGL", "MSFT"], "weights": [0.4, 0.35, 0.25]},
     )
     data = json.loads(res.content[0].text)
+    assert seen_include_plots == [False], "MCP tool must disable PNG plot generation"
     assert "var" in data
     assert "0.95" in data["var"] and "0.99" in data["var"]
+    assert "review" in data and data["review"]["limit_status"] in ("WITHIN_LIMITS", "LIMIT_BREACH")
 
     bad = await server.call_tool("analyze_portfolio_risk", {"tickers": ["../../bad"]})
     bad_data = json.loads(bad.content[0].text)
     assert "error" in bad_data
+
+    # Unexpected internal exceptions must NOT leak raw details
+    def _boom(spec, **kwargs):
+        raise RuntimeError("secret-internal-dsn://prod-password")
+
+    monkeypatch.setattr(mcp_mod, "run_portfolio_risk", _boom)
+    internal = await server.call_tool("analyze_portfolio_risk", {"tickers": ["AAPL"]})
+    internal_data = json.loads(internal.content[0].text)
+    assert "error" in internal_data
+    assert "secret-internal-dsn" not in internal_data["error"]
 
 async def main():
     print("==========================================")

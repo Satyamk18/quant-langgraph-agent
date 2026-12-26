@@ -152,19 +152,26 @@ def display_portfolio_tables(result: dict, review: Optional[dict] = None):
     bt = result["backtest"]
     bt_table = Table(title=f"Rolling Backtest ({bt['window']}d window)", show_header=True, header_style="bold blue")
     bt_table.add_column("Confidence", style="cyan", width=12)
-    bt_table.add_column("Tested / Breaches", style="white", width=22)
-    bt_table.add_column("Rate (Expected)", style="white", width=22)
-    bt_table.add_column("Kupiec LR / p", style="white")
+    bt_table.add_column("Tested / Breaches", style="white", width=18)
+    bt_table.add_column("Rate (Expected)", style="white", width=20)
+    bt_table.add_column("Kupiec LR / p", style="white", width=16)
+    bt_table.add_column("Christ. ind p / CC p", style="white")
     if bt.get("skipped"):
-        bt_table.add_row("-", "Skipped", "-", str(bt.get("reason") or ""))
+        bt_table.add_row("-", "Skipped", "-", "-", str(bt.get("reason") or ""))
     else:
         for ck in ("0.95", "0.99"):
             b = bt["results"][ck]
+            ind_str = (
+                f"{b['christoffersen_p']:.3f} / {b['cc_p']:.3f}"
+                if "christoffersen_p" in b
+                else "N/A"
+            )
             bt_table.add_row(
                 f"{float(ck)*100:.0f}%",
                 f"{b['n_tested']} / {b['n_breaches']}",
                 f"{b['breach_rate']*100:.2f}% ({b['expected_rate']*100:.2f}%)",
                 f"{b['kupiec_lr']:.3f} / {b['kupiec_p']:.3f}",
+                ind_str,
             )
     console.print(bt_table)
 

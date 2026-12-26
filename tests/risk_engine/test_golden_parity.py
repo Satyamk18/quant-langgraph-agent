@@ -21,7 +21,8 @@ def test_golden_parity_full_pipeline(golden_prices: pd.DataFrame, tmp_path) -> N
 
     meta = res["meta"]
     assert meta["n_returns"] == 1509
-    assert meta["data_start"] == "2019-01-03"
+    assert meta["data_start"] == "2019-01-02"
+    assert meta["returns_start"] == "2019-01-03"
     assert meta["data_end"] == "2024-12-31"
     assert meta["as_of"] == "2024-12-31"
 
@@ -65,6 +66,10 @@ def test_golden_parity_full_pipeline(golden_prices: pd.DataFrame, tmp_path) -> N
     assert bt99["kupiec_lr"] == pytest.approx(5.809, abs=0.005)
     assert bt99["kupiec_p"] == pytest.approx(0.016, abs=0.001)
     assert sum(bt99["breaches_by_year"].values()) == 22
+    assert 0.0 <= bt95["christoffersen_p"] <= 1.0
+    assert 0.0 <= bt95["cc_p"] <= 1.0
+    assert 0.0 <= bt99["christoffersen_p"] <= 1.0
+    assert 0.0 <= bt99["cc_p"] <= 1.0
 
     # Scenarios
     sc_map = {s["name"]: s for s in res["scenarios"]}

@@ -108,10 +108,123 @@ def test_portfolio_graph_valid_path_and_grounded_narrative(monkeypatch, tmp_path
         assert out["portfolio_error"] is None
         assert out["portfolio_review"]["limit_status"] in ("WITHIN_LIMITS", "LIMIT_BREACH")
         assert "Portfolio Risk Officer Governance Scorecard" in out["final_report"]
+        assert "Interpreted Portfolio:" in out["final_report"]
+        assert "low statistical power" in out["final_report"].lower()
+        assert "sample mean" in out["final_report"].lower()
+        assert "zero mean" in out["final_report"].lower()
+        assert "equal or fall below baseline" in out["final_report"].lower()
         assert "$28,265" in out["final_report"]
         assert "deterministic template" not in out["final_report"].lower()
     finally:
         saver.close()
+
+
+def test_validation_error_does_not_fall_through_to_regex(monkeypatch, tmp_path):
+    """High 1: schema validation errors on parsed LLM JSON must NOT silently drop params."""
+    cases = [
+        (
+            "VaR for AAPL and MSFT with weights 70 and 20",
+            '{"tickers": ["AAPL", "MSFT"], "weights": [70, 20]}',
+        ),
+        (
+            "VaR for $5 million in AAPL and MSFT over 20 years",
+            '{"tickers": ["AAPL", "MSFT"], "portfolio_value": 5000000, "lookback_years": 20}',
+        ),
+        (
+            "Stress test AAPL and MSFT with NVDA shock -10% and rho 2.0",
+            '{"tickers": ["AAPL", "MSFT"], "shocks": {"NVDA": -0.1}, "corr_rho": 2.0}',
+        ),
+    ]
+    called = {"engine": False}
+
+    def _boom(*args, **kwargs):
+        called["engine"] = True
+        raise AssertionError("Engine must not run on invalid LLM spec")
+
+    monkeypatch.setattr(graph_mod, "run_portfolio_risk", _boom)
+
+    saver = SqliteCheckpointSaver(db_path=str(tmp_path / "val.sqlite"))
+    g = graph_mod.build_alpha_graph(checkpointer=saver)
+    try:
+        for idx, (query, bad_json) in enumerate(cases):
+            monkeypatch.setattr(
+                graph_mod,
+                "get_llm",
+                lambda temperature=0.0, _j=bad_json: _RouterStubLLM(_j, "unused"),
+            )
+            cfg, _ = graph_mod.build_run_config(thread_id=f"pf-val-{idx}")
+            out = g.invoke(_initial_state(query), config=cfg)
+            assert called["engine"] is False
+            assert out["portfolio_error"] is not None
+            assert out["portfolio_spec"] is None
+            assert "❌" in out["final_report"]
+    finally:
+        saver.close()
+
+
+def test_hallucinated_ticker_rejected_for_confirmation(monkeypatch, tmp_path):
+    """High 2: tickers absent from query (symbol or company name) must be rejected."""
+    monkeypatch.setattr(
+        graph_mod,
+        "get_llm",
+        lambda temperature=0.0: _RouterStubLLM('{"tickers": ["AAPL", "TSLA"]}', "unused"),
+    )
+    called = {"engine": False}
+    monkeypatch.setattr(
+        graph_mod,
+        "run_portfolio_risk",
+        lambda *a, **k: called.update(engine=True),
+    )
+
+    saver = SqliteCheckpointSaver(db_path=str(tmp_path / "hal.sqlite"))
+    g = graph_mod.build_alpha_graph(checkpointer=saver)
+    cfg, _ = graph_mod.build_run_config(thread_id="pf-hal-1")
+    try:
+        out = g.invoke(_initial_state("VaR of my holdings in Apple?"), config=cfg)
+        assert called["engine"] is False
+        assert out["portfolio_error"] is not None
+        assert "TSLA" in out["portfolio_error"]
+        assert "confirm" in out["portfolio_error"].lower()
+    finally:
+        saver.close()
+
+
+def test_regex_fallback_ignores_confidence_pct_and_allcaps_words():
+    """Medium 3: regex fallback must not treat 'confidence' or ALL-CAPS English words as tickers."""
+    p1 = graph_mod._regex_extract_portfolio("95% confidence for 40% AAPL and 60% MSFT")
+    assert p1["tickers"] == ["AAPL", "MSFT"]
+    assert p1["weights"] == [40.0, 60.0]
+
+    p2 = graph_mod._regex_extract_portfolio("IF I HOLD THEM WHAT IS VAR FOR AAPL")
+    assert p2["tickers"] == ["AAPL"]
+    assert p2["weights"] is None
+
+
+def test_grounding_rejects_wrong_pct_decimal_and_misattributed_label():
+    """Medium 4: strict grounding checks percentages, decimals, and VaR label binding."""
+    from src.risk_engine.formatting import check_narrative_grounding
+    from src.risk_engine.policy import evaluate_policy
+
+    prices = pd.read_csv(FIXTURE_PRICES_PATH, index_col=0, parse_dates=True)
+    from src.risk_engine.schemas import PortfolioSpec
+
+    res = analyze_portfolio(
+        PortfolioSpec(tickers=["AAPL", "GOOGL", "MSFT"], weights=[0.4, 0.35, 0.25]),
+        prices=prices,
+        options=RiskRunOptions(mc_simulations=5_000),
+    )
+    rev = evaluate_policy(res)
+
+    # Wrong percentage
+    assert check_narrative_grounding("Breach rate hit 19.99% during stress.", res, rev) is False
+    # Wrong decimal / p-value / correlation
+    assert check_narrative_grounding("Kupiec p-value was 0.4321.", res, rev) is False
+    # Existing dollar misattributed to wrong method (historical 95% $ labelled parametric 95%)
+    hist95 = res["var"]["0.95"]["historical"]
+    assert check_narrative_grounding(f"Parametric 95% VaR is ${hist95:,.0f}.", res, rev) is False
+    # Correctly attributed figure passes
+    param95 = res["var"]["0.95"]["parametric"]
+    assert check_narrative_grounding(f"Parametric 95% VaR is ${param95:,.0f}.", res, rev) is True
 
 
 def test_portfolio_graph_invalid_json_regex_fallback(monkeypatch, tmp_path):

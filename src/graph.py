@@ -30,6 +30,7 @@ from src.prompts import (
 from src.risk_engine.formatting import (
     build_facts_block,
     check_narrative_grounding,
+    render_deterministic_tables,
     render_template_report,
 )
 from src.risk_engine.market_data import DataError
@@ -110,11 +111,90 @@ _PORTFOLIO_STOP_WORDS = {
     "WITH", "BY", "IS", "OR", "AN", "ALL", "RUN", "WHAT", "COMPUTE", "CHECK",
     "GET", "SHOW", "ME", "EXPECTED", "SHORTFALL", "CORRELATION", "SPIKE", "SHOCK",
     "SCENARIO", "ANALYSIS", "BACKTEST", "KUPIEC", "DAY", "ONE", "TECH", "HOLDINGS",
-    "ALLOCATION", "WEIGHT", "WEIGHTS", "YEAR", "YEARS", "LOOKBACK", "STOCK", "STOCKS",
-    "CRO", "CIO", "HISTORICAL", "PARAMETRIC", "MONTE", "CARLO", "MC", "PCT", "PERCENT",
-    "CALCULATE", "ESTIMATE", "EVALUATE", "MEASURE", "REPORT", "FROM", "USING", "FOR",
-    "ITS", "OUR", "THIS", "THAT", "CAN", "HOW", "DO", "PLEASE", "TODAY", "DAILY",
+    "HOLDING", "ALLOCATION", "WEIGHT", "WEIGHTS", "YEAR", "YEARS", "LOOKBACK",
+    "STOCK", "STOCKS", "CRO", "CIO", "HISTORICAL", "PARAMETRIC", "MONTE", "CARLO",
+    "MC", "PCT", "PERCENT", "CALCULATE", "ESTIMATE", "EVALUATE", "MEASURE", "REPORT",
+    "FROM", "USING", "ITS", "OUR", "THIS", "THAT", "CAN", "HOW", "DO", "PLEASE",
+    "TODAY", "DAILY", "CONFIDENCE", "CONF", "LEVEL", "LEVELS", "HORIZON", "DAYS",
+    "MONTH", "MONTHS", "RETURN", "RETURNS", "LOSS", "LOSSES", "PERCENTILE",
+    "QUANTILE", "TAIL", "DRAWDOWN", "LIMIT", "LIMITS", "IF", "HOLD", "THEM",
+    "BUY", "SELL", "STOP", "NEED", "WANT", "HAVE", "INTO", "OVER", "MORE", "THAN",
+    "JUST", "ONLY", "BOTH", "EACH", "SOME", "WHEN", "YOUR", "THEIR", "GIVE", "FIND",
+    "ARE", "BE", "DOES", "DID", "WILL", "WOULD", "SHOULD", "COULD", "WE", "YOU",
+    "IT", "NO", "NOT", "YES", "UP", "DOWN", "OUT", "OFF", "SO", "AS", "ABOUT",
+    "BETWEEN", "THROUGH", "DURING", "BEFORE", "AFTER", "UNDER", "AGAIN", "THEN",
+    "ONCE", "HERE", "THERE", "WHERE", "WHY", "ANY", "FEW", "MOST", "OTHER", "SUCH",
+    "OWN", "SAME", "VERY", "NOW", "ALSO", "TWO", "THREE", "FIVE", "TEN", "MILLION",
+    "THOUSAND", "BILLION", "DOLLAR", "DOLLARS", "EQUITY", "EQUITIES", "SHARES",
 }
+
+_CONFIDENCE_PCT_FOLLOW_RE = re.compile(
+    r"^\s*(?:confidence|conf\.?|var|c?var|es|expected shortfall|percentile|quantile|tail|interval|ci)\b",
+    re.IGNORECASE,
+)
+
+_COMPANY_NAME_TO_TICKER: Dict[str, List[str]] = {
+    "AAPL": ["apple"],
+    "GOOGL": ["alphabet", "google"],
+    "GOOG": ["alphabet", "google"],
+    "MSFT": ["microsoft"],
+    "AMZN": ["amazon"],
+    "META": ["meta", "facebook"],
+    "NVDA": ["nvidia"],
+    "TSLA": ["tesla"],
+    "AVGO": ["broadcom"],
+    "ORCL": ["oracle"],
+    "CRM": ["salesforce"],
+    "ADBE": ["adobe"],
+    "INTC": ["intel"],
+    "AMD": ["advanced micro devices", "amd"],
+    "NFLX": ["netflix"],
+    "CSCO": ["cisco"],
+    "IBM": ["ibm"],
+    "QCOM": ["qualcomm"],
+    "JPM": ["jpmorgan", "jp morgan", "chase"],
+    "BAC": ["bank of america"],
+    "GS": ["goldman sachs", "goldman"],
+    "MS": ["morgan stanley"],
+    "WFC": ["wells fargo"],
+    "BRK-B": ["berkshire", "berkshire hathaway"],
+    "V": ["visa"],
+    "MA": ["mastercard"],
+    "JNJ": ["johnson & johnson", "johnson and johnson"],
+    "UNH": ["unitedhealth"],
+    "PFE": ["pfizer"],
+    "LLY": ["eli lilly", "lilly"],
+    "PG": ["procter", "p&g"],
+    "KO": ["coca-cola", "coke"],
+    "PEP": ["pepsico", "pepsi"],
+    "WMT": ["walmart"],
+    "COST": ["costco"],
+    "HD": ["home depot"],
+    "DIS": ["disney"],
+    "XOM": ["exxon", "exxonmobil"],
+    "CVX": ["chevron"],
+    "CAT": ["caterpillar"],
+    "BA": ["boeing"],
+    "SPY": ["s&p 500", "s&p", "sp500"],
+    "QQQ": ["nasdaq 100", "nasdaq-100", "qqq"],
+    "IWM": ["russell 2000"],
+    "TLT": ["treasury", "treasuries"],
+    "GLD": ["gold"],
+}
+
+
+def _is_ticker_grounded_in_query(ticker: str, query: str) -> bool:
+    """Returns True only if `ticker` appears as a token or via a known company name in `query`."""
+    sym = ticker.upper()
+    sym_pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(sym)}(?![A-Za-z0-9])", re.IGNORECASE)
+    if sym_pattern.search(query):
+        return True
+    q_low = query.lower()
+    for alias in _COMPANY_NAME_TO_TICKER.get(sym, []):
+        alias_pattern = re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])")
+        if alias_pattern.search(q_low):
+            return True
+    return False
 
 
 def is_portfolio_risk_query(q: str) -> bool:
@@ -584,20 +664,26 @@ def synthesize_report_node(
 # ----------------- SPECIALIST: PORTFOLIO VAR / STRESS ENGINE -----------------
 
 def _regex_extract_portfolio(query: str) -> Dict[str, Any]:
-    """Deterministic fallback parser for tickers & percentage weights."""
-    pair_before = re.findall(r"(\d+(?:\.\d+)?)\s*%\s*([A-Za-z][A-Za-z0-9.\-]{0,9})", query)
-    pair_after = re.findall(r"\b([A-Z][A-Z0-9.\-]{0,9})\s+(\d+(?:\.\d+)?)\s*%", query)
+    """Deterministic fallback parser for uppercase tickers & percentage weights.
 
+    Only accepts tokens that are uppercase in the original query text and ignores
+    confidence-level percentages (e.g., ``95% confidence``).
+    """
     tickers: List[str] = []
     weights: List[float] = []
     seen = set()
 
-    for w_str, t_raw in pair_before:
-        t_up = t_raw.upper()
-        if t_up in _PORTFOLIO_STOP_WORDS:
+    # Case-sensitive ticker capture so lowercase words like 'confidence' are never matched
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*%\s*([A-Z][A-Z0-9.\-]{0,9})(?![A-Za-z0-9])", query):
+        w_str, t_raw = m.group(1), m.group(2)
+        if t_raw in _PORTFOLIO_STOP_WORDS or not t_raw.isupper():
+            continue
+        # Reject if the text after the % clearly marks it as a confidence level
+        after_pct = query[m.start(2) :]
+        if _CONFIDENCE_PCT_FOLLOW_RE.match(after_pct):
             continue
         try:
-            sym = validate_ticker_symbol(t_up)
+            sym = validate_ticker_symbol(t_raw)
         except ValueError:
             continue
         if sym not in seen:
@@ -605,13 +691,13 @@ def _regex_extract_portfolio(query: str) -> Dict[str, Any]:
             tickers.append(sym)
             weights.append(float(w_str))
 
-    if not tickers and pair_after:
-        for t_raw, w_str in pair_after:
-            t_up = t_raw.upper()
-            if t_up in _PORTFOLIO_STOP_WORDS:
+    if not tickers:
+        for m in re.finditer(r"\b([A-Z][A-Z0-9.\-]{0,9})\s+(\d+(?:\.\d+)?)\s*%", query):
+            t_raw, w_str = m.group(1), m.group(2)
+            if t_raw in _PORTFOLIO_STOP_WORDS or not t_raw.isupper():
                 continue
             try:
-                sym = validate_ticker_symbol(t_up)
+                sym = validate_ticker_symbol(t_raw)
             except ValueError:
                 continue
             if sym not in seen:
@@ -624,7 +710,7 @@ def _regex_extract_portfolio(query: str) -> Dict[str, Any]:
 
     # No explicit weight pairs; scan for standalone uppercase ticker tokens
     for tok in re.findall(r"\b([A-Z][A-Z0-9.\-]{0,6})\b", query):
-        if tok in _PORTFOLIO_STOP_WORDS or tok.isdigit():
+        if tok in _PORTFOLIO_STOP_WORDS or tok.isdigit() or not tok.isupper():
             continue
         try:
             sym = validate_ticker_symbol(tok)
@@ -662,10 +748,16 @@ def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
 def parse_portfolio_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> Dict[str, Any]:
-    """Extracts and validates a PortfolioSpec from the user query (LLM + regex fallback)."""
+    """Extracts and validates a PortfolioSpec from the user query.
+
+    Uses regex fallback ONLY when the LLM call itself fails or returns unparseable JSON.
+    If the LLM returned valid JSON that failed schema validation, returns a clarification
+    error instead of silently dropping parameters (weights, value, lookback, shocks, rho).
+    """
     query = state.get("query", "")
     spec: Optional[PortfolioSpec] = None
-    first_error: Optional[str] = None
+    data: Optional[Dict[str, Any]] = None
+    llm_failed_or_unparseable = False
 
     # 1. Primary path: LLM structured extraction
     try:
@@ -679,39 +771,57 @@ def parse_portfolio_node(
         )
         raw = extract_text_content(response.content)
         data = _extract_json_object(raw)
-        if data is not None:
-            kwargs: Dict[str, Any] = {"tickers": data.get("tickers") or []}
-            if data.get("weights") is not None:
-                kwargs["weights"] = data["weights"]
-            if data.get("portfolio_value") is not None:
-                kwargs["portfolio_value"] = data["portfolio_value"]
-            if data.get("lookback_years") is not None:
-                kwargs["lookback_years"] = data["lookback_years"]
-            if data.get("shocks") is not None:
-                kwargs["shocks"] = data["shocks"]
-            if data.get("corr_rho") is not None:
-                kwargs["corr_rho"] = data["corr_rho"]
-            if data.get("horizon_days") is not None:
-                kwargs["horizon_days"] = data["horizon_days"]
-            spec = PortfolioSpec(**kwargs)
-        else:
-            first_error = "LLM returned invalid JSON for portfolio extraction."
-    except Exception as exc:
-        first_error = str(exc)
+        if data is None:
+            llm_failed_or_unparseable = True
+    except Exception:
+        llm_failed_or_unparseable = True
 
-    # 2. Deterministic regex fallback if LLM returned invalid JSON or failed
-    if spec is None:
-        # Preserve specific weight/schema validation errors when LLM extracted tickers
-        parsed = _regex_extract_portfolio(query)
-        if not parsed["tickers"]:
-            msg = (
-                first_error
-                if first_error and "weight" in first_error.lower()
-                else "I couldn't find any tickers. Please list them, e.g. 'VaR for 40% AAPL, 60% MSFT'."
-            )
+    if data is not None:
+        raw_tickers = data.get("tickers")
+        if not raw_tickers:
             return {
                 "portfolio_spec": None,
-                "portfolio_error": msg,
+                "portfolio_error": "I couldn't find any tickers. Please list them, e.g. 'VaR for 40% AAPL, 60% MSFT'.",
+            }
+        kwargs: Dict[str, Any] = {"tickers": raw_tickers}
+        if data.get("weights") is not None:
+            kwargs["weights"] = data["weights"]
+        if data.get("portfolio_value") is not None:
+            kwargs["portfolio_value"] = data["portfolio_value"]
+        if data.get("lookback_years") is not None:
+            kwargs["lookback_years"] = data["lookback_years"]
+        if data.get("shocks") is not None:
+            kwargs["shocks"] = data["shocks"]
+        if data.get("corr_rho") is not None:
+            kwargs["corr_rho"] = data["corr_rho"]
+        if data.get("horizon_days") is not None:
+            kwargs["horizon_days"] = data["horizon_days"]
+        try:
+            spec = PortfolioSpec(**kwargs)
+        except Exception as exc:
+            # Never fall through to regex on schema validation error — avoids silent parameter loss
+            return {
+                "portfolio_spec": None,
+                "portfolio_error": f"Could not validate portfolio parameters: {exc}",
+            }
+
+        # Reject any hallucinated ticker not mentioned in the user query
+        ungrounded = [t for t in spec.tickers if not _is_ticker_grounded_in_query(t, query)]
+        if ungrounded:
+            return {
+                "portfolio_spec": None,
+                "portfolio_error": (
+                    f"Ticker(s) {', '.join(ungrounded)} were not mentioned in your request. "
+                    "Please confirm the exact ticker symbols you want analyzed."
+                ),
+            }
+    elif llm_failed_or_unparseable:
+        # 2. Deterministic regex fallback ONLY when LLM call failed or returned invalid JSON
+        parsed = _regex_extract_portfolio(query)
+        if not parsed["tickers"]:
+            return {
+                "portfolio_spec": None,
+                "portfolio_error": "I couldn't find any tickers. Please list them, e.g. 'VaR for 40% AAPL, 60% MSFT'.",
             }
         try:
             spec = PortfolioSpec(tickers=parsed["tickers"], weights=parsed["weights"])
@@ -721,6 +831,7 @@ def parse_portfolio_node(
                 "portfolio_error": f"Could not validate portfolio parameters: {exc}",
             }
 
+    assert spec is not None
     _logger.info(
         f"Parsed portfolio spec for {spec.tickers}",
         extra={"node": "parse_portfolio", "ticker": spec.tickers[0]},
@@ -789,7 +900,7 @@ def portfolio_risk_officer_node(state: AgentState) -> Dict[str, Any]:
 def synthesize_portfolio_report_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> Dict[str, Any]:
-    """Builds the grounded CRO portfolio risk memo (with deterministic template fallback)."""
+    """Builds the deterministic scorecard + verified tables + grounded qualitative prose."""
     if state.get("portfolio_error"):
         return {
             "final_report": (
@@ -800,10 +911,10 @@ def synthesize_portfolio_report_node(
     result = state.get("portfolio_result") or {}
     review = state.get("portfolio_review") or {}
     scorecard = review.get("scorecard_md", "")
+    tables_md = render_deterministic_tables(result, review)
 
     facts = build_facts_block(result, review)
-    narrative: Optional[str] = None
-    fallback_note = False
+    commentary: Optional[str] = None
     try:
         llm = get_llm(temperature=0.2)
         response = llm.invoke(
@@ -814,25 +925,23 @@ def synthesize_portfolio_report_node(
             config=config,
         )
         candidate = extract_text_content(response.content)
-        if check_narrative_grounding(candidate, result):
-            narrative = candidate
+        if check_narrative_grounding(candidate, result, review):
+            commentary = f"\n\n#### Qualitative CRO Commentary\n{candidate}"
         else:
             _logger.warning(
-                "LLM portfolio narrative failed dollar grounding check; using template.",
+                "LLM portfolio narrative failed strict grounding check; using verified deterministic template.",
                 extra={"node": "synthesize_portfolio_report"},
             )
-            fallback_note = True
     except Exception as exc:
         _logger.warning(
-            f"LLM portfolio report synthesis failed ({exc}); using template.",
+            f"LLM portfolio report synthesis failed ({exc}); using verified deterministic template.",
             extra={"node": "synthesize_portfolio_report"},
         )
-        fallback_note = True
 
-    if narrative is None:
-        narrative = render_template_report(result, review, fallback_note=fallback_note)
+    if commentary is None:
+        return {"final_report": scorecard + render_template_report(result, review, fallback_note=True)}
 
-    return {"final_report": scorecard + narrative}
+    return {"final_report": scorecard + tables_md + commentary}
 
 
 # ==================== RUN CONFIG & GRAPH BUILDER ====================

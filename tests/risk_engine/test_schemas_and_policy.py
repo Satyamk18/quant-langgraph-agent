@@ -70,7 +70,20 @@ def test_single_ticker_skips_correlation_spike(golden_prices: pd.DataFrame) -> N
     spec = PortfolioSpec(tickers=["AAPL"], weights=[1.0])
     res = analyze_portfolio(spec, prices=golden_prices[["AAPL"]])
     assert res["correlation_spike"]["skipped"] is True
+    assert res["correlation_spike"]["baseline_avg_corr"] is None
     assert "single-asset" in res["correlation_spike"]["reason"].lower()
+
+
+def test_near_collinear_pairwise_corr_triggers_warning(golden_prices: pd.DataFrame) -> None:
+    import numpy as np
+
+    rng = np.random.default_rng(7)
+    base = golden_prices["AAPL"].copy()
+    clone = base * (1.0 + rng.normal(0.0, 1e-4, size=len(base)))
+    df = pd.DataFrame({"AAPL": base, "DUP": clone})
+    spec = PortfolioSpec(tickers=["AAPL", "DUP"], weights=[0.5, 0.5])
+    res = analyze_portfolio(spec, prices=df, options=RiskRunOptions(mc_simulations=5_000))
+    assert any("near-collinear" in a.lower() for a in res["meta"]["assumptions"])
 
 
 def test_two_tickers_and_backtest_skipped_when_short(golden_prices: pd.DataFrame) -> None:
@@ -160,3 +173,16 @@ def test_policy_env_override_and_invalid_fallback(monkeypatch) -> None:
     assert limits["max_var95_pct"] == 2.5
     assert limits["max_es99_pct"] == 7.0
     assert limits["max_stress_loss_pct"] == 12.0
+
+
+def test_rolling_99_warning_and_christoffersen_clustering_warning() -> None:
+    res = _base_result()
+    res["meta"]["n_returns"] = 1259
+    res["backtest"]["window"] = 250
+    res["backtest"]["results"]["0.95"]["christoffersen_lr"] = 12.3
+    res["backtest"]["results"]["0.95"]["christoffersen_p"] = 0.001
+    ev = evaluate_policy(res)
+    assert any("250-day window" in w and "2.5" in w for w in ev["warnings"])
+    assert not any("full-sample 99% tail" in w for w in ev["warnings"])
+    assert any("clustering" in w.lower() for w in ev["warnings"])
+    assert "Interpreted Portfolio:" in ev["scorecard_md"]

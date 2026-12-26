@@ -83,13 +83,25 @@ def evaluate_policy(result: dict[str, Any], limits: Optional[dict[str, float]] =
     warnings: list[str] = []
     n_returns = int(meta["n_returns"])
     bt = result["backtest"]
+    bt_window = int(bt.get("window", meta.get("backtest_window", 250)))
     if bt.get("skipped"):
         warnings.append(f"Rolling backtest skipped: {bt.get('reason')}")
     else:
+        rolling_tail_99 = bt_window * 0.01
+        if rolling_tail_99 < 10.0:
+            warnings.append(
+                f"Noisy rolling 99% VaR: {bt_window}-day window holds only ~{rolling_tail_99:.1f} expected "
+                "99% tail observations; Kupiec POF has low statistical power at 99%."
+            )
         for conf_key, b in bt.get("results", {}).items():
+            c_pct = f"{float(conf_key)*100:.0f}%"
             if float(b["kupiec_p"]) < 0.05:
                 warnings.append(
-                    f"Kupiec POF rejects {float(conf_key)*100:.0f}% VaR calibration (p={b['kupiec_p']:.3f} < 0.05)."
+                    f"Kupiec POF rejects {c_pct} VaR calibration (p={b['kupiec_p']:.3f} < 0.05)."
+                )
+            if "christoffersen_p" in b and float(b["christoffersen_p"]) < 0.05:
+                warnings.append(
+                    f"Christoffersen test detects {c_pct} breach clustering (LR={b['christoffersen_lr']:.3f}, p={b['christoffersen_p']:.3f} < 0.05)."
                 )
 
     param99 = float(var_d["0.99"]["parametric"])
@@ -99,9 +111,9 @@ def evaluate_policy(result: dict[str, Any], limits: Optional[dict[str, float]] =
             f"Fat-tail divergence at 99%: Historical VaR differs from Parametric VaR by {abs(hist99/param99 - 1.0)*100:.1f}%."
         )
 
-    if math.floor(n_returns * 0.01) < 15:
+    if math.floor(n_returns * 0.01) < 5:
         warnings.append(
-            f"Thin 99% tail sample: only {math.floor(n_returns * 0.01)} tail observations (< 15)."
+            f"Very thin full-sample 99% tail: only {math.floor(n_returns * 0.01)} tail observations (< 5)."
         )
     if n_returns < 500:
         warnings.append(f"Short return history: {n_returns} daily returns (< 500).")
@@ -118,12 +130,22 @@ def evaluate_policy(result: dict[str, Any], limits: Optional[dict[str, float]] =
     for note in meta.get("unsupported", []):
         warnings.append(note)
 
+    tickers = meta["tickers"]
+    weights = meta.get("weights")
+    if weights and len(weights) == len(tickers):
+        alloc_str = ", ".join(f"{t} {w * 100:.1f}%" for t, w in zip(tickers, weights))
+    else:
+        alloc_str = ", ".join(tickers)
+    lookback = meta.get("lookback_years")
+    lookback_str = f"{lookback}y lookback" if lookback is not None else "custom window"
+
     badge = "🟢 WITHIN_LIMITS" if limit_status == "WITHIN_LIMITS" else "🔴 LIMIT_BREACH"
     scorecard_md = (
+        f"**Interpreted Portfolio:** `{alloc_str}` | Value: `${v:,.0f}` | `{lookback_str}`\n\n"
         "### 🏛️ Portfolio Risk Officer Governance Scorecard\n\n"
         "| Governance Dimension | Assessment | Status |\n"
         "| :--- | :--- | :--- |\n"
-        f"| **Portfolio** | `{', '.join(meta['tickers'])}` (`${v:,.0f}`) | Active Audit |\n"
+        f"| **Portfolio** | `{', '.join(tickers)}` (`${v:,.0f}`) | Active Audit |\n"
         f"| **CRO Limit Verdict** | `{limit_status}` | {badge} |\n"
         f"| **95% 1-Day VaR (Max)** | `{var95_pct:.2f}%` (Limit ≤ `{resolved_limits['max_var95_pct']:.2f}%`) | "
         f"{'🟢 Compliant' if var95_pct <= resolved_limits['max_var95_pct'] else '🔴 Breach'} |\n"

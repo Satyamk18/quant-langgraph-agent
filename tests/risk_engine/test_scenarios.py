@@ -8,6 +8,8 @@ import pytest
 
 from src.risk_engine.risk import parametric_var, portfolio_returns
 from src.risk_engine.scenarios import (
+    christoffersen_conditional_coverage,
+    christoffersen_independence,
     correlation_spike_cov,
     correlation_spike_var,
     kupiec_pof,
@@ -118,3 +120,22 @@ def test_rolling_backtest_too_short_raises() -> None:
     rets = pd.Series(np.zeros(80), index=dates)
     with pytest.raises(ValueError, match="Not enough observations"):
         rolling_backtest(rets, conf=0.95, value=1_000_000.0, window=50)
+
+
+def test_christoffersen_independence_and_conditional_coverage() -> None:
+    # No breaches -> LR_ind = 0, p = 1
+    lr0, p0 = christoffersen_independence(np.zeros(100, dtype=int))
+    assert lr0 == pytest.approx(0.0, abs=1e-12)
+    assert p0 == pytest.approx(1.0, abs=1e-12)
+
+    # Strongly clustered breach streaks -> reject independence (low p-value)
+    clustered = np.array(([0] * 40 + [1] * 10) * 4, dtype=int)
+    lr_c, p_c = christoffersen_independence(clustered)
+    assert lr_c > 10.0
+    assert p_c < 0.01
+
+    cc_lr, cc_p = christoffersen_conditional_coverage(
+        int(clustered.sum()), len(clustered), 0.05, clustered
+    )
+    assert cc_lr >= lr_c
+    assert 0.0 <= cc_p < 0.01

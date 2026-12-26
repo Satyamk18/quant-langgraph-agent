@@ -52,10 +52,19 @@ def _validate_cov(cov: np.ndarray, n_assets: int, check_psd: bool = False) -> np
     return c
 
 
-def portfolio_returns(returns: pd.DataFrame, weights: np.ndarray | list[float] | tuple[float, ...]) -> pd.Series:
+def portfolio_returns(
+    returns: pd.DataFrame, weights: np.ndarray | list[float] | tuple[float, ...]
+) -> pd.Series:
     """Compute daily simple portfolio returns ``r_p = returns @ w``.
 
     Assumes daily rebalancing back to the target weights ``w``.
+
+    Args:
+        returns: DataFrame of asset simple daily returns (rows = dates, cols = assets).
+        weights: 1D sequence of weights summing to 1.0 aligned with columns of ``returns``.
+
+    Returns:
+        Series of daily portfolio simple returns indexed like ``returns``.
     """
     w = _validate_weights(np.asarray(weights, dtype=float))
     if returns.ndim != 2 or returns.shape[1] != w.size:
@@ -72,6 +81,14 @@ def historical_var(port_ret: pd.Series | np.ndarray, conf: float, value: float) 
     """Compute 1-day Historical Simulation VaR (positive dollar loss).
 
     Formula: ``VaR = -quantile(r_p, 1 - conf) * V`` using linear interpolation.
+
+    Args:
+        port_ret: Sequence of daily simple portfolio returns.
+        conf: Confidence level in (0, 1).
+        value: Portfolio value in USD (positive).
+
+    Returns:
+        Positive float representing the 1-day VaR loss in USD.
     """
     _validate_conf(conf)
     _validate_value(value)
@@ -87,6 +104,14 @@ def historical_es(port_ret: pd.Series | np.ndarray, conf: float, value: float) -
     """Compute 1-day Historical Expected Shortfall / CVaR (positive dollar loss).
 
     Average loss conditional on the return being at or below the ``(1 - conf)`` quantile.
+
+    Args:
+        port_ret: Sequence of daily simple portfolio returns.
+        conf: Confidence level in (0, 1).
+        value: Portfolio value in USD (positive).
+
+    Returns:
+        Positive float representing the 1-day Historical ES loss in USD.
     """
     _validate_conf(conf)
     _validate_value(value)
@@ -101,8 +126,18 @@ def historical_es(port_ret: pd.Series | np.ndarray, conf: float, value: float) -
     return float(-tail.mean() * value)
 
 
-def portfolio_volatility(weights: np.ndarray | list[float] | tuple[float, ...], cov: np.ndarray) -> float:
-    """Compute portfolio daily volatility ``sigma_p = sqrt(w^T Sigma w)``."""
+def portfolio_volatility(
+    weights: np.ndarray | list[float] | tuple[float, ...], cov: np.ndarray
+) -> float:
+    """Compute portfolio daily volatility ``sigma_p = sqrt(w^T Sigma w)``.
+
+    Args:
+        weights: Portfolio weights summing to 1.0.
+        cov: Symmetric positive semi-definite covariance matrix.
+
+    Returns:
+        Non-negative float daily portfolio return standard deviation.
+    """
     w = _validate_weights(np.asarray(weights, dtype=float))
     c = _validate_cov(np.asarray(cov, dtype=float), w.size, check_psd=True)
     var_p = float(w @ c @ w)
@@ -122,6 +157,16 @@ def parametric_var(
 
     Uses zero mean by default: ``VaR = z * sigma_p * V``.
     When ``mu`` is provided: ``VaR = (z * sigma_p - w^T mu) * V``.
+
+    Args:
+        weights: Portfolio weights summing to 1.0.
+        cov: Symmetric covariance matrix of daily simple returns.
+        conf: Confidence level in (0, 1).
+        value: Portfolio value in USD (positive).
+        mu: Optional mean daily return vector; ``None`` enforces zero-mean VaR.
+
+    Returns:
+        Positive float representing the 1-day Parametric VaR loss in USD.
     """
     _validate_conf(conf)
     _validate_value(value)
@@ -132,9 +177,7 @@ def parametric_var(
     if mu is not None:
         m = np.asarray(mu, dtype=float)
         if m.shape != (w.size,):
-            raise ValueError(
-                f"mu must have shape ({w.size},), got {m.shape}."
-            )
+            raise ValueError(f"mu must have shape ({w.size},), got {m.shape}.")
         mean_p = float(w @ m)
     return float((z * sigma_p - mean_p) * value)
 
@@ -148,6 +191,15 @@ def parametric_es(
     """Compute 1-day Parametric Expected Shortfall / CVaR under normality ($ loss).
 
     Formula: ``ES = V * sigma_p * phi(z) / (1 - conf)``.
+
+    Args:
+        weights: Portfolio weights summing to 1.0.
+        cov: Symmetric covariance matrix of daily simple returns.
+        conf: Confidence level in (0, 1).
+        value: Portfolio value in USD (positive).
+
+    Returns:
+        Positive float representing the 1-day Parametric ES loss in USD.
     """
     _validate_conf(conf)
     _validate_value(value)
@@ -156,17 +208,27 @@ def parametric_es(
     return float(value * sigma_p * norm.pdf(z) / (1.0 - conf))
 
 
-def monte_carlo_var(
+def simulate_portfolio_pnl(
     mu: np.ndarray | list[float] | tuple[float, ...],
     cov: np.ndarray,
     weights: np.ndarray | list[float] | tuple[float, ...],
-    conf: float,
     value: float,
     n: int,
     seed: int,
-) -> float:
-    """Compute 1-day Monte Carlo VaR (positive dollar loss) using multivariate normal draws."""
-    _validate_conf(conf)
+) -> np.ndarray:
+    """Draw 1-day simulated portfolio P&L ($) from a multivariate normal distribution.
+
+    Args:
+        mu: Mean vector of daily simple returns.
+        cov: Symmetric positive semi-definite covariance matrix of daily simple returns.
+        weights: Portfolio weights summing to 1.0.
+        value: Portfolio value in USD (positive).
+        n: Number of simulated scenarios (>= 1000).
+        seed: Random seed for ``numpy.random.default_rng``.
+
+    Returns:
+        1D NumPy array of length ``n`` containing signed simulated 1-day P&L in USD.
+    """
     _validate_value(value)
     if n < 1000:
         raise ValueError(f"Number of simulations n must be >= 1000, got {n}.")
@@ -178,5 +240,32 @@ def monte_carlo_var(
 
     rng = np.random.default_rng(seed)
     sims = rng.multivariate_normal(m, c, size=n)
-    pnl = value * (sims @ w)
+    return value * (sims @ w)
+
+
+def monte_carlo_var(
+    mu: np.ndarray | list[float] | tuple[float, ...],
+    cov: np.ndarray,
+    weights: np.ndarray | list[float] | tuple[float, ...],
+    conf: float,
+    value: float,
+    n: int,
+    seed: int,
+) -> float:
+    """Compute 1-day Monte Carlo VaR (positive dollar loss) using multivariate normal draws.
+
+    Args:
+        mu: Mean vector of daily simple returns.
+        cov: Symmetric positive semi-definite covariance matrix of daily simple returns.
+        weights: Portfolio weights summing to 1.0.
+        conf: Confidence level in (0, 1).
+        value: Portfolio value in USD (positive).
+        n: Number of simulated scenarios (>= 1000).
+        seed: Random seed for ``numpy.random.default_rng``.
+
+    Returns:
+        Positive float representing the 1-day VaR loss in USD.
+    """
+    _validate_conf(conf)
+    pnl = simulate_portfolio_pnl(mu, cov, weights, value, n, seed)
     return float(-np.quantile(pnl, 1.0 - conf))

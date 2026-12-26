@@ -1,8 +1,10 @@
 """Deterministic offline evaluation runner for PORTFOLIO_RISK_SCENARIOS.
 
+Uses an INDEPENDENT direct calculation (scipy/numpy) for parity checks rather than
+comparing the engine against itself, and exercises full parameter extraction plus
+failure paths (bad weights, hallucinated tickers, regex fallback with confidence %).
+
 Does NOT overwrite evals/benchmark_results.json and requires no network or API key.
-Usage:
-    python evals/portfolio_eval.py
 """
 
 from __future__ import annotations
@@ -12,13 +14,15 @@ import os
 import sys
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
+from scipy.stats import norm
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import src.graph as graph_mod
 from evals.dataset import PORTFOLIO_RISK_SCENARIOS
-from src.risk_engine.schemas import PortfolioSpec, RiskRunOptions
+from src.risk_engine.schemas import RiskRunOptions
 from src.risk_engine.service import analyze_portfolio
 from tests.risk_engine.conftest import FIXTURE_PRICES_PATH
 
@@ -37,12 +41,30 @@ class _DeterministicStubLLM:
         if "intent classifier" in sys_text:
             return _StubResp('{"intent": "backtest", "ticker": "SPY"}')
         if "extract a portfolio specification" in sys_text:
+            if "llm_extraction_raw" in self.scenario:
+                return _StubResp(self.scenario["llm_extraction_raw"])
             payload = {
                 "tickers": self.scenario["expected_tickers"],
-                "weights": self.scenario["expected_weights"],
+                "weights": self.scenario.get("expected_weights"),
+                "portfolio_value": self.scenario.get("expected_value"),
+                "lookback_years": self.scenario.get("expected_lookback_years"),
+                "shocks": self.scenario.get("expected_shocks"),
+                "corr_rho": self.scenario.get("expected_corr_rho"),
             }
             return _StubResp(json.dumps(payload))
         return _StubResp("Template fallback requested by stub.")
+
+
+def _independent_var_ref(prices: pd.DataFrame, weights: list[float], value: float) -> tuple[float, float]:
+    """Independent raw numpy/scipy reference (zero-mean param 95%, historical 99%)."""
+    rets = prices.pct_change().dropna().to_numpy(dtype=float)
+    w = np.asarray(weights, dtype=float)
+    port = rets @ w
+    cov = np.cov(rets, rowvar=False) if rets.shape[1] > 1 else np.array([[np.var(rets, ddof=1)]])
+    sigma_p = float(np.sqrt(w @ cov @ w))
+    param_95 = float(norm.ppf(0.95) * sigma_p * value)
+    hist_99 = float(-np.quantile(port, 0.01) * value)
+    return param_95, hist_99
 
 
 def run_offline_portfolio_eval() -> dict:
@@ -53,12 +75,9 @@ def run_offline_portfolio_eval() -> dict:
 
     for sc in PORTFOLIO_RISK_SCENARIOS:
         stub_llm = _DeterministicStubLLM(sc)
-        sub_prices = prices[sc["expected_tickers"]]
-        ref_spec = PortfolioSpec(
-            tickers=sc["expected_tickers"],
-            weights=sc["expected_weights"],
-        )
-        ref = analyze_portfolio(ref_spec, prices=sub_prices, options=opts, data_source="Fixture")
+        expect_error = bool(sc.get("expect_error", False))
+        tickers = sc.get("expected_tickers") or ["AAPL"]
+        sub_prices = prices[tickers]
 
         def _run(spec, *, thread_id=None, _sp=sub_prices, **kwargs):
             return analyze_portfolio(spec, prices=_sp, options=opts, data_source="Fixture")
@@ -90,13 +109,33 @@ def run_offline_portfolio_eval() -> dict:
             })
 
         ok_intent = out["intent"] == sc["expected_intent"]
-        ok_tickers = out["portfolio_spec"]["tickers"] == sc["expected_tickers"]
-        ok_weights = out["portfolio_spec"]["weights"] == sc["expected_weights"]
+        if expect_error:
+            ok = ok_intent and bool(out.get("portfolio_error")) and out.get("portfolio_result") is None
+            if ok:
+                passed += 1
+            results.append({"id": sc["id"], "pass": ok, "intent_ok": ok_intent, "error_triggered": bool(out.get("portfolio_error"))})
+            continue
+
+        spec = out["portfolio_spec"]
+        ok_tickers = spec["tickers"] == sc["expected_tickers"]
+        ok_weights = spec["weights"] == sc.get("expected_weights")
+        ok_params = True
+        if "expected_value" in sc:
+            ok_params &= spec["portfolio_value"] == sc["expected_value"]
+        if "expected_lookback_years" in sc:
+            ok_params &= spec["lookback_years"] == sc["expected_lookback_years"]
+        if "expected_shocks" in sc:
+            ok_params &= spec["shocks"] == sc["expected_shocks"]
+        if "expected_corr_rho" in sc:
+            ok_params &= spec["corr_rho"] == sc["expected_corr_rho"]
+
+        w_eff = spec["weights"] if spec["weights"] is not None else [1.0 / len(tickers)] * len(tickers)
+        ref_param95, ref_hist99 = _independent_var_ref(sub_prices, w_eff, spec["portfolio_value"])
         ok_parity = (
-            abs(out["portfolio_result"]["var"]["0.95"]["parametric"] - ref["var"]["0.95"]["parametric"]) < 1e-6
-            and abs(out["portfolio_result"]["var"]["0.99"]["historical"] - ref["var"]["0.99"]["historical"]) < 1e-6
+            abs(out["portfolio_result"]["var"]["0.95"]["parametric"] - ref_param95) < 1e-4
+            and abs(out["portfolio_result"]["var"]["0.99"]["historical"] - ref_hist99) < 1e-4
         )
-        ok = ok_intent and ok_tickers and ok_weights and ok_parity
+        ok = ok_intent and ok_tickers and ok_weights and ok_params and ok_parity
         if ok:
             passed += 1
         results.append({
@@ -105,6 +144,7 @@ def run_offline_portfolio_eval() -> dict:
             "intent_ok": ok_intent,
             "tickers_ok": ok_tickers,
             "weights_ok": ok_weights,
+            "params_ok": ok_params,
             "parity_ok": ok_parity,
         })
 

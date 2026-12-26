@@ -18,6 +18,8 @@ from .schemas import validate_ticker_symbol
 logger = logging.getLogger(__name__)
 
 DEFAULT_CACHE_DIR = os.path.join("data", "price_cache")
+DEFAULT_CACHE_MAX_AGE_DAYS = 30.0
+DEFAULT_CACHE_MAX_FILES = 200
 
 
 class DataError(Exception):
@@ -57,6 +59,57 @@ def _is_cache_fresh(path: Path, end: str, ttl_hours: float, offline: bool) -> bo
         return True
     age_hours = (time.time() - path.stat().st_mtime) / 3600.0
     return age_hours <= ttl_hours
+
+
+def cleanup_price_cache(
+    cache_dir: str | Path = DEFAULT_CACHE_DIR,
+    *,
+    max_age_days: float = DEFAULT_CACHE_MAX_AGE_DAYS,
+    max_files: int = DEFAULT_CACHE_MAX_FILES,
+) -> int:
+    """Evicts expired or excess hashed CSV cache files so disk usage stays bounded.
+
+    Removes ``.csv`` files older than ``max_age_days`` and trims oldest files if
+    more than ``max_files`` remain. Never deletes active temporary files.
+
+    Returns:
+        Number of cache files removed.
+    """
+    root = Path(cache_dir)
+    if not root.exists():
+        return 0
+
+    now = time.time()
+    max_age_sec = max_age_days * 86400.0
+    removed = 0
+    entries: list[tuple[float, Path]] = []
+
+    for p in root.iterdir():
+        if not p.is_file() or p.suffix != ".csv" or p.name.startswith(".tmp_price_"):
+            continue
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        if max_age_days >= 0 and (now - mtime) > max_age_sec:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+        else:
+            entries.append((mtime, p))
+
+    if max_files >= 0 and len(entries) > max_files:
+        entries.sort(key=lambda item: item[0])  # oldest first
+        for _, p in entries[: len(entries) - max_files]:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+
+    return removed
 
 
 def _atomic_write_series_csv(series: pd.Series, target_path: Path) -> None:
@@ -251,6 +304,8 @@ def fetch_price_history(
             s.name = t
             _atomic_write_series_csv(s, _cache_file_path(t, start, end, cache_dir))
             cached_series[t] = s
+
+        cleanup_price_cache(cache_dir)
 
     max_len = max(len(s) for s in cached_series.values())
     joined = pd.concat([cached_series[t] for t in norm_tickers], axis=1, join="inner")

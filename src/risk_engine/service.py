@@ -15,14 +15,16 @@ from .plots import plot_backtest, plot_corr_spike, plot_distribution_with_var
 from .risk import (
     historical_es,
     historical_var,
-    monte_carlo_var,
     parametric_es,
     parametric_var,
     portfolio_returns,
     portfolio_volatility,
+    simulate_portfolio_pnl,
 )
 from .scenarios import (
     BacktestResult,
+    christoffersen_conditional_coverage,
+    christoffersen_independence,
     correlation_spike_var,
     kupiec_pof,
     rolling_backtest,
@@ -58,9 +60,13 @@ def analyze_portfolio(
     tickers = spec.tickers
     k = len(tickers)
     w = spec.resolved_weights()
+    w_arr = np.asarray(w, dtype=float)
     v = float(spec.portfolio_value)
 
-    assumptions = ["Simple returns; r_p = w'r with daily rebalancing"]
+    assumptions = [
+        "Simple returns; r_p = w'r with daily rebalancing",
+        "Monte Carlo uses sample mean (mu); Parametric VaR uses zero mean (mu = 0)",
+    ]
     if spec.weights is None:
         assumptions.append("Equal weights assumed")
     for item in spec.assumptions:
@@ -91,11 +97,23 @@ def analyze_portfolio(
         cov = returns.cov().to_numpy(dtype=float)
         mu = returns.mean().to_numpy(dtype=float)
         corr_df = returns.corr()
+        corr_mat = corr_df.to_numpy(dtype=float)
 
-        # Near-singularity check for multi-asset portfolios
-        eigs = np.linalg.eigvalsh(cov)
-        if float(eigs.max()) > 0 and float(eigs.min()) < 1e-10 * float(eigs.max()):
-            assumptions.append("Near-collinear asset returns detected (covariance matrix near-singular)")
+        # Near-singularity check via both pairwise correlation (|rho| > 0.98) and eigenvalues
+        if k >= 2:
+            off_diag = corr_mat[~np.eye(k, dtype=bool)]
+            max_abs_corr = float(np.abs(off_diag).max())
+            eigs = np.linalg.eigvalsh(cov)
+            eig_near_singular = float(eigs.max()) > 0 and float(eigs.min()) < 1e-10 * float(eigs.max())
+            if max_abs_corr > 0.98 or eig_near_singular:
+                assumptions.append(
+                    f"Near-collinear asset returns detected (max |corr| = {max_abs_corr:.4f}; covariance matrix near-singular)"
+                )
+
+        # Single seeded Monte Carlo simulation shared across all confidence levels & cross-check
+        mc_pnl = simulate_portfolio_pnl(mu, cov, w, v, n=opts.mc_simulations, seed=opts.seed)
+        mc_mean_shift = v * float(w_arr @ mu)
+        mc_pnl_zero_mean = mc_pnl - mc_mean_shift
 
         var_results: dict[str, dict[str, float]] = {}
         var_by_method_float: dict[str, dict[float, float]] = {
@@ -109,7 +127,7 @@ def analyze_portfolio(
             ck = f"{conf:.2f}"
             h_var = historical_var(port, conf, v)
             p_var = parametric_var(w, cov, conf, v)
-            mc_var = monte_carlo_var(mu, cov, w, conf, v, n=opts.mc_simulations, seed=opts.seed)
+            mc_var = float(-np.quantile(mc_pnl, 1.0 - conf))
             p_es = parametric_es(w, cov, conf, v)
             h_es = historical_es(port, conf, v)
             var_results[ck] = {
@@ -147,21 +165,20 @@ def analyze_portfolio(
                 "skipped": True,
                 "reason": "Correlation spike skipped: single-asset portfolio (requires >= 2 tickers).",
                 "rho": spec.corr_rho,
-                "baseline_avg_corr": 1.0,
+                "baseline_avg_corr": None,
                 "baseline_var": {f"{c:.2f}": corr_baseline_f[c] for c in opts.conf_levels},
                 "stressed_var": {},
                 "increase_pct": {},
                 "warning": None,
             }
         else:
-            corr_mat = corr_df.to_numpy(dtype=float)
             off_diag = corr_mat[~np.eye(k, dtype=bool)]
             baseline_avg_corr = float(off_diag.mean())
             corr_warning: Optional[str] = None
             if baseline_avg_corr >= spec.corr_rho:
                 corr_warning = (
                     f"Baseline average correlation ({baseline_avg_corr:.2f}) already meets or exceeds "
-                    f"target spike ({spec.corr_rho:.2f}); stressed VaR may not exceed baseline."
+                    f"target spike ({spec.corr_rho:.2f}); stressed VaR may equal or fall below baseline."
                 )
             for c in opts.conf_levels:
                 corr_stressed_f[c] = correlation_spike_var(
@@ -185,7 +202,7 @@ def analyze_portfolio(
                 "warning": corr_warning,
             }
 
-        # Rolling backtest
+        # Rolling backtest + Kupiec POF + Christoffersen independence & conditional coverage
         bt_objects: dict[float, BacktestResult] = {}
         if n_returns <= opts.backtest_window + 30:
             backtest_out: dict[str, Any] = {
@@ -204,6 +221,10 @@ def analyze_portfolio(
                 bt_objects[c] = bt
                 lr_stat, p_val = kupiec_pof(bt.n_breaches, bt.n_tested, bt.expected_rate)
                 tested_breaches = bt.breaches[bt.var.notna()]
+                ind_lr, ind_p = christoffersen_independence(tested_breaches)
+                cc_lr, cc_p = christoffersen_conditional_coverage(
+                    bt.n_breaches, bt.n_tested, bt.expected_rate, tested_breaches
+                )
                 by_year = tested_breaches.groupby(tested_breaches.index.year).sum()
                 bt_results_map[f"{c:.2f}"] = {
                     "n_tested": bt.n_tested,
@@ -212,6 +233,10 @@ def analyze_portfolio(
                     "expected_rate": bt.expected_rate,
                     "kupiec_lr": lr_stat,
                     "kupiec_p": p_val,
+                    "christoffersen_lr": ind_lr,
+                    "christoffersen_p": ind_p,
+                    "cc_lr": cc_lr,
+                    "cc_p": cc_p,
                     "breaches_by_year": {str(yr): int(cnt) for yr, cnt in by_year.items()},
                 }
             backtest_out = {
@@ -221,13 +246,11 @@ def analyze_portfolio(
                 "results": bt_results_map,
             }
 
-        # Cross-checks
+        # Cross-checks (reuses shifted single MC draw)
         port_vol = portfolio_volatility(w, cov)
         asset_vols = np.sqrt(np.diag(cov))
-        weighted_avg_vol = float(np.asarray(w, dtype=float) @ asset_vols)
-        mc_zero_95 = monte_carlo_var(
-            np.zeros(k, dtype=float), cov, w, 0.95, v, n=opts.mc_simulations, seed=opts.seed
-        )
+        weighted_avg_vol = float(w_arr @ asset_vols)
+        mc_zero_95 = float(-np.quantile(mc_pnl_zero_mean, 0.05))
         param_95 = var_by_method_float["Parametric"][0.95]
         mc_rel_diff = abs(mc_zero_95 / param_95 - 1.0) if param_95 > 0 else 0.0
 
@@ -256,9 +279,11 @@ def analyze_portfolio(
                 "weights": w,
                 "portfolio_value": v,
                 "positions": {t: w[i] * v for i, t in enumerate(tickers)},
+                "lookback_years": spec.lookback_years,
                 "as_of": returns.index.max().strftime("%Y-%m-%d"),
-                "data_start": returns.index.min().strftime("%Y-%m-%d"),
-                "data_end": returns.index.max().strftime("%Y-%m-%d"),
+                "data_start": cleaned_prices.index.min().strftime("%Y-%m-%d"),
+                "returns_start": returns.index.min().strftime("%Y-%m-%d"),
+                "data_end": cleaned_prices.index.max().strftime("%Y-%m-%d"),
                 "n_returns": n_returns,
                 "data_source": resolved_source,
                 "horizon_days": spec.horizon_days,
@@ -271,7 +296,7 @@ def analyze_portfolio(
             "var": var_results,
             "baseline_correlation": {
                 "tickers": tickers,
-                "matrix": corr_df.to_numpy(dtype=float).tolist(),
+                "matrix": corr_mat.tolist(),
             },
             "scenarios": scenarios_out,
             "correlation_spike": corr_spike_out,
