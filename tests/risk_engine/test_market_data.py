@@ -235,3 +235,53 @@ def test_e4_share_class_mapping_cache_sharing_and_duplicate_reject(tmp_path) -> 
     assert called_symbols == ["BRK-B", "BF-B"]
     assert list(df.columns) == ["BRK.B", "BF.B"]
     assert src == "Yahoo Finance (live)"
+
+
+# ==================== E3: DROP INCOMPLETE SESSION ====================
+
+def test_e3_drop_incomplete_session_and_cache_hygiene(tmp_path) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from src.risk_engine import market_data as md
+    from src.risk_engine.schemas import PortfolioSpec, RiskRunOptions
+    from src.risk_engine.service import analyze_portfolio
+
+    ny = ZoneInfo("America/New_York")
+    today_ny = datetime(2024, 12, 31, 10, 0, tzinfo=ny)
+    after_close_ny = datetime(2024, 12, 31, 17, 0, tzinfo=ny)
+    dates = pd.bdate_range("2024-07-01", "2024-12-31")
+    raw = pd.DataFrame({"Close": np.linspace(100, 150, len(dates))}, index=dates)
+
+    # 10:00 NY -> today's row dropped
+    dropped = md._drop_incomplete_session(raw, now=today_ny)
+    assert pd.Timestamp("2024-12-31") not in dropped.index
+    assert dropped.index.max() == pd.Timestamp("2024-12-30")
+
+    # 17:00 NY -> today's row kept
+    kept = md._drop_incomplete_session(raw, now=after_close_ny)
+    assert kept.index.max() == pd.Timestamp("2024-12-31")
+
+    # Yesterday's last row untouched even before close
+    yest_only = raw.loc[:"2024-12-30"]
+    assert md._drop_incomplete_session(yest_only, now=today_ny).index.max() == pd.Timestamp("2024-12-30")
+
+    # Only today's row before close -> DataError
+    only_today = raw.loc[["2024-12-31"]]
+    with pytest.raises(DataError):
+        md._drop_incomplete_session(only_today, now=today_ny)
+
+    # Cached file written before close must NOT contain today's bar
+    with patch.object(md, "_now_ny", return_value=today_ny), patch("yfinance.download", return_value=raw):
+        px, _ = fetch_price_history(["AAPL"], "2024-07-01", "2024-12-31", cache_dir=tmp_path, offline=False)
+    assert px.index.max() == pd.Timestamp("2024-12-30")
+    cached_df = pd.read_csv(_cache_file_path("AAPL", "2024-07-01", "2024-12-31", tmp_path), index_col=0, parse_dates=True)
+    assert pd.Timestamp("2024-12-31") not in cached_df.index
+
+    # Service result as_of equals last completed session
+    res = analyze_portfolio(
+        PortfolioSpec(tickers=["AAPL"], weights=[1.0]),
+        prices=px,
+        options=RiskRunOptions(mc_simulations=2_000, backtest_window=50),
+    )
+    assert res["meta"]["as_of"] == "2024-12-30"

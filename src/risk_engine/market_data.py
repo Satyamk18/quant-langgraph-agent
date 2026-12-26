@@ -7,9 +7,10 @@ import logging
 import os
 import tempfile
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, time as dt_time, timedelta
 from pathlib import Path
 from typing import Optional, Sequence
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -34,6 +35,40 @@ def validate_ticker(s: str) -> str:
 def yahoo_symbol(ticker: str) -> str:
     """Maps a share-class ticker (e.g. BRK.B, BF.B) to Yahoo Finance's hyphenated symbol."""
     return ticker.strip().upper().replace(".", "-")
+
+
+def _now_ny() -> datetime:
+    """Injectable New York clock used to drop incomplete intraday sessions."""
+    return datetime.now(ZoneInfo("America/New_York"))
+
+
+def _drop_incomplete_session(
+    prices: pd.DataFrame,
+    now: Optional[datetime] = None,
+    tz: str = "America/New_York",
+    close_buffer: dt_time = dt_time(16, 30),
+) -> pd.DataFrame:
+    """Drops today's intraday row when fetched before US market close + buffer."""
+    if prices is None or prices.empty:
+        raise DataError("Price DataFrame is empty.")
+    df = prices.copy()
+    idx = pd.to_datetime(df.index)
+    if getattr(idx, "tz", None) is not None:
+        idx = idx.tz_localize(None)
+    df.index = idx
+
+    zone = ZoneInfo(tz)
+    cur = (now.astimezone(zone) if now.tzinfo is not None else now.replace(tzinfo=zone)) if now is not None else _now_ny().astimezone(zone)
+    if cur.timetz().replace(tzinfo=None) < close_buffer:
+        today_ny = cur.date()
+        last_date = df.index.max().date()
+        if last_date == today_ny:
+            logger.info("Dropping incomplete intraday session bar for %s (%s < %s).", today_ny, cur.strftime("%H:%M"), close_buffer.strftime("%H:%M"))
+            df = df[df.index.date < today_ny]
+
+    if df.empty:
+        raise DataError("No completed daily trading sessions remain after dropping today's incomplete bar.")
+    return df
 
 
 def resolve_window(lookback_years: int, today: Optional[date] = None) -> tuple[str, str]:
@@ -349,8 +384,11 @@ def fetch_price_history(
                 s.index = s.index.tz_localize(None)
             s.index.name = "Date"
             s.name = t
-            _atomic_write_series_csv(s, _cache_file_path(t, start, end, cache_dir))
-            cached_series[t] = s
+            # Drop today's incomplete intraday bar BEFORE caching so partial bars never persist.
+            s_df = _drop_incomplete_session(s.to_frame(name=t))
+            s_clean = s_df[t]
+            _atomic_write_series_csv(s_clean, _cache_file_path(t, start, end, cache_dir))
+            cached_series[t] = s_clean
 
         cleanup_price_cache(cache_dir, protect=used_paths)
 
