@@ -250,14 +250,22 @@ python main.py --var --offline --tickers AAPL,GOOGL,MSFT --weights 0.4,0.35,0.25
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `ALPHA_OFFLINE` | `0` | `1` forces hashed cache-only reads (`data/price_cache/`) |
+| `ALPHA_CACHE_MAX_AGE_DAYS` | `30` | Max cache file age in days (`-1` disables; `0` evicts every unprotected file) |
+| `ALPHA_CACHE_MAX_FILES` | `200` | Max cached CSV files kept on disk (`-1` disables) |
 | `ALPHA_MAX_VAR95_PCT` | `3.0` | Max 1-day 95% VaR (% of value) before `LIMIT_BREACH` |
 | `ALPHA_MAX_ES99_PCT` | `7.0` | Max 1-day 99% ES (% of value) before `LIMIT_BREACH` |
 | `ALPHA_MAX_STRESS_LOSS_PCT` | `12.0` | Max worst stress-scenario loss (% of value) |
 
+### Slot-Based Narrative Grounding
+- All portfolio risk numbers are rendered in **deterministic tables** directly from the engine result.
+- Qualitative LLM commentary must reference every figure strictly via named slots (`{{slot_name}}`) from `build_slot_table`. `ground_narrative()` rejects unknown slots, unmasked digits, number words (`zero`–`twenty`, tens, `hundred`, `thousand`, `million`, `billion`, `dozen`, `once`, `twice`, `thrice`), `"percent"`/`"pct"`, and `_95_`/`_99_` confidence misbinding — failing closed to the verified deterministic template report.
+
 ### Assumptions, Limitations & Model Risk
 - **1-day horizon only** (multi-day requests are flagged under `unsupported` and run at 1 day).
 - **Simple daily returns** with daily rebalancing (`r_p = w^T r`); **long-only** weights (shorts rejected in v1).
+- **Mean convention & CRO policy:** Monte Carlo uses the sample mean while Parametric VaR uses zero mean (`μ = 0`); the CRO limit check compares the **maximum** across methods against each limit.
 - **Normality & constant correlation**: Parametric and Gaussian Monte Carlo VaR/ES understate fat-tail risk; Historical VaR depends on the chosen lookback window.
+- **Backtest caveats:** Rolling 99% historical VaR is noisy on short windows (`window × 0.01` tail days per window); Kupiec power depends on total tested days (`n_tested × 0.01` expected breaches); Christoffersen is a **first-order** independence test and can miss non-adjacent breach clustering.
 - **No liquidity or transaction-cost modeling**; VaR is a quantile threshold, **not** a worst-case loss.
 - **Ticker grounding caveat:** In an all-caps query, a 3-letter word such as `"ON"` cannot be distinguished from a ticker symbol (e.g., ON Semiconductor). Always verify the **Interpreted Portfolio** line printed at the top of the risk memo.
 - **Price cache**: Hashed CSVs under `data/price_cache/` (12h TTL only when `end` is within the last 2 days). Caches for pinned historical windows are exempt from the freshness TTL, **but** remain subject to retention eviction (`ALPHA_CACHE_MAX_AGE_DAYS=30`, `ALPHA_CACHE_MAX_FILES=200`); reading a cached file refreshes its mtime and files used in the active call are protected. Setting `ALPHA_CACHE_MAX_AGE_DAYS=0` evicts every unprotected cache file, while offline users with pinned caches should set `ALPHA_CACHE_MAX_AGE_DAYS=-1`.
