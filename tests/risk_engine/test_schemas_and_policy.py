@@ -175,14 +175,29 @@ def test_policy_env_override_and_invalid_fallback(monkeypatch) -> None:
     assert limits["max_stress_loss_pct"] == 12.0
 
 
-def test_rolling_99_warning_and_christoffersen_clustering_warning() -> None:
+def test_t5_no_always_on_rolling_99_warning_and_dynamic_window_note(golden_prices: pd.DataFrame) -> None:
+    from src.risk_engine.formatting import render_deterministic_tables
+
+    spec = PortfolioSpec(tickers=["AAPL", "GOOGL", "MSFT"], weights=[0.4, 0.35, 0.25])
+    res = analyze_portfolio(spec, prices=golden_prices, options=RiskRunOptions(mc_simulations=5_000, backtest_window=250))
+    ev = evaluate_policy(res)
+    assert not any(w.startswith("Noisy rolling") for w in ev["warnings"])
+    tables_250 = render_deterministic_tables(res, ev)
+    assert "250-day" in tables_250 and "2.5" in tables_250
+
+    res_1000 = analyze_portfolio(spec, prices=golden_prices, options=RiskRunOptions(mc_simulations=5_000, backtest_window=1000))
+    ev_1000 = evaluate_policy(res_1000)
+    tables_1000 = render_deterministic_tables(res_1000, ev_1000)
+    assert "1000-day" in tables_1000 and "10.0" in tables_1000
+
+
+def test_christoffersen_clustering_warning_and_interpreted_portfolio() -> None:
     res = _base_result()
     res["meta"]["n_returns"] = 1259
     res["backtest"]["window"] = 250
     res["backtest"]["results"]["0.95"]["christoffersen_lr"] = 12.3
     res["backtest"]["results"]["0.95"]["christoffersen_p"] = 0.001
     ev = evaluate_policy(res)
-    assert any("250-day window" in w and "2.5" in w for w in ev["warnings"])
     assert not any("full-sample 99% tail" in w for w in ev["warnings"])
     assert any("clustering" in w.lower() for w in ev["warnings"])
     assert "Interpreted Portfolio:" in ev["scorecard_md"]

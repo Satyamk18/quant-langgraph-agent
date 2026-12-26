@@ -83,16 +83,9 @@ def evaluate_policy(result: dict[str, Any], limits: Optional[dict[str, float]] =
     warnings: list[str] = []
     n_returns = int(meta["n_returns"])
     bt = result["backtest"]
-    bt_window = int(bt.get("window", meta.get("backtest_window", 250)))
     if bt.get("skipped"):
         warnings.append(f"Rolling backtest skipped: {bt.get('reason')}")
     else:
-        rolling_tail_99 = bt_window * 0.01
-        if rolling_tail_99 < 10.0:
-            warnings.append(
-                f"Noisy rolling 99% VaR: {bt_window}-day window holds only ~{rolling_tail_99:.1f} expected "
-                "99% tail observations; Kupiec POF has low statistical power at 99%."
-            )
         for conf_key, b in bt.get("results", {}).items():
             c_pct = f"{float(conf_key)*100:.0f}%"
             if float(b["kupiec_p"]) < 0.05:

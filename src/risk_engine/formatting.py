@@ -299,12 +299,14 @@ def render_deterministic_tables(result: dict[str, Any], review: dict[str, Any]) 
     if review.get("warnings"):
         lines.append("\n**Model-Risk Warnings:** " + "; ".join(review["warnings"]))
 
+    bt_window = int(bt.get("window", meta.get("backtest_window", 250)))
+    bt_tail_99 = bt_window * 0.01
     lines.extend([
         "",
         "#### Modelling Limits & Conventions",
         "- VaR is a quantile threshold, **not** a worst-case loss; normal assumptions understate fat-tail risk.",
         "- **Monte Carlo uses the sample mean (μ)** while **Parametric VaR uses zero mean (μ = 0)**, so positive drift lowers MC VaR relative to Parametric VaR.",
-        "- **Kupiec POF has low statistical power at 99%**: a 250-day rolling window holds only ~2.5 expected 99% tail days.",
+        f"- **Kupiec POF has low statistical power at 99%**: a {bt_window}-day window ≈ {bt_tail_99:.1f} expected 99% tail days.",
         "- **Correlation spike direction**: when baseline average correlation already meets or exceeds target ρ, stressed VaR can equal or fall below baseline.",
     ])
     if meta.get("assumptions"):
