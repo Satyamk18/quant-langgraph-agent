@@ -197,3 +197,41 @@ def test_t6_old_seeded_cache_survives_online_run_using_it(tmp_path) -> None:
     assert src == "Mixed (cache + live)"
     assert aapl_path.exists()
     assert len(df) == 120
+
+
+# ==================== E4: YAHOO SHARE-CLASS TICKERS ====================
+
+def test_e4_share_class_mapping_cache_sharing_and_duplicate_reject(tmp_path) -> None:
+    from src.risk_engine.market_data import yahoo_symbol
+    from src.risk_engine.schemas import PortfolioSpec
+
+    assert yahoo_symbol("BRK.B") == "BRK-B"
+    assert yahoo_symbol("BF.B") == "BF-B"
+    assert yahoo_symbol("AAPL") == "AAPL"
+
+    assert _cache_file_path("BRK.B", "2020-01-01", "2024-12-31", tmp_path) == _cache_file_path(
+        "BRK-B", "2020-01-01", "2024-12-31", tmp_path
+    )
+
+    with pytest.raises(ValueError, match="Duplicate"):
+        PortfolioSpec(tickers=["BRK.B", "BRK-B"])
+
+    dates = pd.bdate_range("2023-01-02", periods=120)
+    cols = pd.MultiIndex.from_tuples([("Close", "BF-B"), ("Close", "BRK-B")])
+    raw = pd.DataFrame(
+        np.column_stack([np.linspace(50, 70, 120), np.linspace(300, 420, 120)]),
+        index=dates,
+        columns=cols,
+    )
+    called_symbols: list[str] = []
+
+    def _fake_download(syms, **kwargs):
+        called_symbols.extend(syms)
+        return raw
+
+    with patch("yfinance.download", side_effect=_fake_download):
+        df, src = fetch_price_history(["BRK.B", "BF.B"], "2023-01-02", "2023-07-01", cache_dir=tmp_path, offline=False)
+
+    assert called_symbols == ["BRK-B", "BF-B"]
+    assert list(df.columns) == ["BRK.B", "BF.B"]
+    assert src == "Yahoo Finance (live)"

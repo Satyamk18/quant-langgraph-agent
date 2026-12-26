@@ -31,6 +31,11 @@ def validate_ticker(s: str) -> str:
     return validate_ticker_symbol(s)
 
 
+def yahoo_symbol(ticker: str) -> str:
+    """Maps a share-class ticker (e.g. BRK.B, BF.B) to Yahoo Finance's hyphenated symbol."""
+    return ticker.strip().upper().replace(".", "-")
+
+
 def resolve_window(lookback_years: int, today: Optional[date] = None) -> tuple[str, str]:
     """Resolves inclusive ``(start, end)`` ISO dates for a lookback window in years."""
     if lookback_years < 1 or lookback_years > 15:
@@ -45,7 +50,7 @@ def resolve_window(lookback_years: int, today: Optional[date] = None) -> tuple[s
 
 
 def _cache_file_path(ticker: str, start: str, end: str, cache_dir: str | Path) -> Path:
-    digest = hashlib.sha256(f"{ticker}|{start}|{end}".encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(f"{yahoo_symbol(ticker)}|{start}|{end}".encode("utf-8")).hexdigest()[:24]
     return Path(cache_dir) / f"{digest}.csv"
 
 
@@ -315,17 +320,18 @@ def fetch_price_history(
 
     if misses:
         end_exclusive = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+        yahoo_misses = [yahoo_symbol(t) for t in misses]
         try:
             import yfinance as yf
 
             raw = yf.download(
-                misses,
+                yahoo_misses,
                 start=start,
                 end=end_exclusive,
                 auto_adjust=True,
                 progress=False,
             )
-            extracted = _extract_price_frame(raw, misses)
+            extracted = _extract_price_frame(raw, yahoo_misses)
         except DataError:
             raise
         except Exception as exc:
@@ -334,8 +340,8 @@ def fetch_price_history(
                 "Internet access is required once or pre-seed the local cache."
             ) from exc
 
-        for t in misses:
-            s = pd.to_numeric(extracted[t], errors="coerce").dropna()
+        for t, ysym in zip(misses, yahoo_misses):
+            s = pd.to_numeric(extracted[ysym], errors="coerce").dropna()
             if s.empty:
                 raise DataError(f"No price data returned for ticker '{t}'.")
             s.index = pd.to_datetime(s.index)

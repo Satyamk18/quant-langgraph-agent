@@ -92,9 +92,10 @@ class PortfolioSpec(BaseModel):
         seen: set[str] = set()
         for raw in v:
             sym = validate_ticker_symbol(raw)
-            if sym in seen:
+            canon = sym.replace(".", "-")
+            if canon in seen:
                 raise ValueError(f"Duplicate ticker '{sym}' is not allowed.")
-            seen.add(sym)
+            seen.add(canon)
             normalized.append(sym)
         return normalized
 
