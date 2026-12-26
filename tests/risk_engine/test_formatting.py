@@ -254,3 +254,39 @@ def test_e1_slot_affinity_matrix_per_family(
     result, review = golden_result_and_review
     assert ground_narrative(ok_text, result, review) is not None, f"Expected accept: {ok_text}"
     assert ground_narrative(bad_text, result, review) is None, f"Expected reject: {bad_text}"
+
+
+# ==================== E2: QUANTITY WORDS, UNICODE & ENGLISH ONLY ====================
+
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "This was the fifteenth breach of the year.",
+        "Roughly a quarter of days breached the limit.",
+        "Stressed VaR is double the baseline.",
+        "The tail is tenfold worse than normal.",
+        "About \u00bd of the breaches were in a single year.",
+        "Hubo cuarenta incumplimientos al 95%.",
+        "A third of breaches clustered together.",
+        "The metric used \u00e9valuation notes.",
+    ],
+)
+def test_e2_rejects_quantity_words_unicode_and_non_english(
+    golden_result_and_review: tuple[dict, dict], leak: str
+) -> None:
+    from src.risk_engine.formatting import ground_narrative
+
+    result, review = golden_result_and_review
+    assert ground_narrative(leak, result, review) is None
+
+
+def test_e2_allows_discourse_first_and_finance_symbols(
+    golden_result_and_review: tuple[dict, dict],
+) -> None:
+    from src.prompts import PORTFOLIO_REPORT_PROMPT
+    from src.risk_engine.formatting import ground_narrative
+
+    result, review = golden_result_and_review
+    assert ground_narrative("First, the three methods differ because returns are fat-tailed.", result, review) is not None
+    assert ground_narrative("Correlation ρ shifts tail risk — VaR is not a worst-case loss.", result, review) is not None
+    assert "write in english" in PORTFOLIO_REPORT_PROMPT.lower()

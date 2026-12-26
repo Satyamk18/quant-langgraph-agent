@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Optional
 
 _DOLLAR_RE = re.compile(
@@ -418,13 +419,27 @@ _SMALL_INT_WORDS: dict[int, str] = {
     9: "nine",
     10: "ten",
 }
+_ALLOWED_NON_ASCII = frozenset("ρμσΣ→—–’‘“”…≥≤≈×±·•§°")
+_FRACTION_THIRD_RE = re.compile(r"\b(?:a|one|two)\s+third\b", re.IGNORECASE)
+
 _BANNED_NUMBER_WORDS_RE = re.compile(
     r"\b("
+    # Cardinals & counts
     r"zero|one|two|three|four|five|six|seven|eight|nine|ten|"
     r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
     r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
     r"hundred|thousand|million|billion|dozen|once|twice|thrice|"
-    r"percent|pct"
+    r"percent|pct|"
+    # Ordinals fourth..hundredth (first/second/third remain allowed as discourse markers)
+    r"fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
+    r"thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|"
+    r"twentieth|thirtieth|fortieth|fiftieth|sixtieth|seventieth|eightieth|ninetieth|hundredth|"
+    # Fractions & multipliers
+    r"half|halves|quarter|quarters|thirds|fifths|tenths|"
+    r"double|doubled|doubling|triple|tripled|quadruple|quadrupled|[a-z]+fold|"
+    # Common ASCII Spanish number words (defence alongside non-ASCII letter rejection)
+    r"cero|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|"
+    r"veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil|millon|millones"
     r")\b",
     re.IGNORECASE,
 )
@@ -609,8 +624,15 @@ def ground_narrative(
             flags=re.IGNORECASE,
         )
 
-    # 3. Reject any remaining digit, number word, or "percent"/"pct".
+    # 3. Reject any remaining digit, Unicode numeric char, non-ASCII letter, or banned quantity word.
     if re.search(r"\d", masked):
+        return None
+    for ch in masked:
+        if unicodedata.category(ch).startswith("N"):
+            return None
+        if ord(ch) > 127 and ch not in _ALLOWED_NON_ASCII and unicodedata.category(ch).startswith("L"):
+            return None
+    if _FRACTION_THIRD_RE.search(masked):
         return None
     if _BANNED_NUMBER_WORDS_RE.search(masked):
         return None
