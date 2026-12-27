@@ -340,45 +340,24 @@ AlphaAgent includes built-in **persistent superstep checkpointing** and **OpenTe
 
 ---
 
-## 🧪 Automated Test Suites
+## 🧪 Automated Test Suites & Evals
 
-AlphaAgent includes **6 automated test suites** (30 tests total) validating every layer:
-
-### 1. Zero-Trust Security & AST Linter Suite (7/7 Passed)
-Validates Defense-in-Depth against adversarial injection, socket egress, dynamic eval, and dunder escape:
+Run the offline verification gate (no network or API key required):
 ```bash
-python tests/test_security.py
+pytest -q -m "not network and not llm"   # 211 passed, 7 deselected
+python evals/portfolio_eval.py           # 10/10 scenarios, 28/30 honest (93.3%), 0/27 leaks
 ```
 
-### 2. Core Agent Verification Suite (5/5 Passed)
-Validates deterministic ratio tools, local code execution, error interception, LangGraph routing, and compilation:
-```bash
-python tests/test_agent.py
-```
+Key suites under `tests/`:
+- `tests/risk_engine/` — Pure VaR/ES/scenario math, golden parity, schemas/policy, market data/cache/incomplete-session/share-class rules, and slot-based grounding + F1 corpora (`test_formatting.py`).
+- `tests/test_portfolio_graph.py` & `tests/test_routing.py` — End-to-end LangGraph `portfolio_risk` flows, ticker grounding, regex fallback, and word-boundary routing regressions.
+- `tests/test_api.py` — FastAPI REST + SSE streaming, secret non-leak, artifact path-traversal block, upload validation, threads, and traces.
+- `tests/test_security.py`, `tests/test_multi_agent.py`, `tests/test_observability_and_persistence.py`, `tests/test_checkpoint_serialization.py`, `tests/test_mcp.py`, `tests/test_cli_var.py` — Sandbox, CRO guardrails, SQLite WAL persistence, OTel tracing, MCP, and CLI `--var`.
+- Network / LLM-marked tests (`test_rag.py`, `test_agent.py::test_financial_audit`, `test_tools.py::test_financial`) are excluded in offline CI and run separately.
 
-### 3. SEC 10-K RAG Verification Suite (4/4 Passed)
-Validates ChromaDB embedding ingestion, metadata filtering (Boeing vs Apple), citation formatting, and 3-way routing:
-```bash
-python tests/test_rag.py
-```
-
-### 4. Model Context Protocol (MCP) Suite (4/4 Passed)
-Validates JSON-RPC schema discovery, ratio inspection, vector filing retrieval, and sandboxed execution via MCP:
-```bash
-python tests/test_mcp.py
-```
-
-### 5. Multi-Agent & Adversarial Risk Guardrail Suite (5/5 Passed)
-Validates Chief Risk Officer veto policies (Drawdown > 15%, Sharpe < 1.0), re-hedging loops, and full 9-node committee topology:
-```bash
-python tests/test_multi_agent.py
-```
-
-### 6. Observability & Checkpoint Persistence Suite (5/5 Passed)
-Validates SQLite WAL checkpoint persistence across restarts, interrupt/resume, hierarchical OTel span trees, token tracking, and OTLP/LangSmith config reporting:
-```bash
-python tests/test_observability_and_persistence.py
-```
+Additional docs for contributors and coding agents:
+- **[AGENTS.md](AGENTS.md)** — Core invariants, BOM file list, commands, env vars, and open verification gates.
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Full system topology, API endpoint table, grounding contract, and design trade-offs.
 
 ---
 
@@ -386,42 +365,45 @@ python tests/test_observability_and_persistence.py
 
 ```
 alpha-agent/
-├── Dockerfile                # Production container for AlphaAgent & MCP server
+├── AGENTS.md                 # Concise invariants & onboarding context for coding agents
+├── docs/
+│   └── ARCHITECTURE.md       # System topology, API contract & trade-offs
+├── .github/workflows/
+│   └── tests.yml             # CI matrix (Ubuntu/Windows x pandas 2.2.*/latest)
+├── Dockerfile                # Production container for CLI, Web UI & MCP server
 ├── Dockerfile.sandbox        # Ephemeral non-root execution sandbox (--network none)
-├── docker-compose.yml        # Multi-service orchestration (App, MCP, ChromaDB)
+├── docker-compose.yml        # Orchestration (alpha-agent, mcp-server, web, sandbox-builder)
 ├── .dockerignore             # Excludes local virtualenvs, keys, and caches
 ├── src/
-│   ├── state.py              # Multi-Agent AgentState TypedDict schema & risk contracts
-│   ├── checkpoint.py         # WAL-enabled SQLite LangGraph checkpointer (thread persistence)
-│   ├── observability.py      # OpenTelemetry spans, OTLP gRPC exporter & structured JSON logs
-│   ├── graph.py              # Dual-loop StateGraph (Inner code healing + Outer risk re-hedging)
-│   ├── prompts.py            # Prompts for CIO, Quant, CFA, Forensic Auditor & Risk Officer
+│   ├── api/                  # FastAPI + SSE server & zero-Node 6-workspace static Web UI
+│   ├── risk_engine/          # Deterministic VaR/ES, stress, backtest, policy & slot grounding
+│   ├── rag/                  # ChromaDB persistent store (.md/.txt/.pdf) & embeddings
+│   ├── tools/                # security.py, executor.py, financial_data.py, portfolio_risk.py
+│   ├── state.py              # AgentState TypedDict schema & risk contracts
+│   ├── checkpoint.py         # WAL-mode SQLite LangGraph checkpointer
+│   ├── observability.py      # OpenTelemetry spans, OTLP gRPC & structured JSON logs
+│   ├── graph.py              # LangGraph workflow (backtest, health, 10-K RAG, portfolio_risk)
+│   ├── prompts.py            # System prompts (slot-only English PORTFOLIO_REPORT_PROMPT)
 │   ├── llm.py                # LLM factory (Gemini / OpenAI)
-│   ├── mcp_server.py         # Standalone Model Context Protocol (MCP) server
-│   ├── rag/
-│   │   ├── embeddings.py     # Gemini text-embedding-001 factory
-│   │   └── vectorstore.py    # ChromaDB persistent store, chunking & retrieval
-│   └── tools/
-│       ├── security.py       # AST Static Security Analyzer (RCE/socket/eval defense)
-│       ├── executor.py       # Zero-Trust Dual-Mode execution sandbox (Docker/Subprocess)
-│       └── financial_data.py # Deterministic yfinance ratio & Altman Z-score calculator
+│   └── mcp_server.py         # Standalone MCP server (4 registered tools)
+├── scripts/
+│   ├── seed_cache.py         # Seeds offline price cache from fixture
+│   ├── smoke_live.py         # Live Yahoo Finance parity & edge-case smoke check
+│   └── smoke_mcp.py          # Stdio MCP JSON-RPC smoke check
 ├── evals/
-│   ├── dataset.py            # 20-scenario quantitative & qualitative benchmark dataset
-│   ├── evaluator.py          # Empirical metric calculator (Pass@1, Pass@3, latency)
-│   ├── run_benchmark.py      # Rich terminal scorecard runner
-│   └── benchmark_results.json # Persisted empirical evaluation results
+│   ├── dataset.py            # Benchmark & portfolio risk eval scenarios
+│   ├── portfolio_eval.py     # Offline deterministic eval + F1 corpus metrics
+│   ├── portfolio_live_eval.py# 40-query live-LLM extraction & fallback-rate eval
+│   └── run_benchmark.py      # Rich terminal scorecard runner
 ├── data/
-│   └── filings/              # Official SEC Form 10-K annual reports (Markdown/Text)
-├── outputs/                  # Generated equity curve plots & backtest scripts
+│   └── filings/              # SEC Form 10-K reports (.md/.txt/.pdf)
 ├── tests/
-│   ├── test_multi_agent.py   # 5-point Multi-Agent committee & Risk Officer guardrails
-│   ├── test_security.py      # 7-point Zero-Trust security & AST attack vector suite
-│   ├── test_agent.py         # 5-point core verification suite
-│   ├── test_rag.py           # 4-point RAG & vectorstore test suite
-│   ├── test_mcp.py           # 4-point MCP protocol verification suite
-│   └── test_observability_and_persistence.py # 5-point OTel & SQLite checkpoint suite
-├── main.py                   # Rich terminal CLI with citations & scorecard tables
-├── requirements.txt          # Production dependencies
+│   ├── risk_engine/          # Engine unit, golden parity, market data & grounding tests
+│   ├── fixtures/             # Golden price fixture & F1 honest/reject narrative corpora
+│   └── test_*.py             # API, graph, routing, security, MCP, checkpoint & OTel suites
+├── main.py                   # Rich CLI + --var direct mode + --ui web server launcher
+├── requirements.txt          # Production dependencies (includes fastapi, uvicorn, scipy, tzdata)
+├── requirements-dev.txt      # Test dependencies (pytest, pytest-asyncio, httpx)
 └── README.md                 # Project documentation
 ```
 
