@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AlphaAgent — Quant Risk, Research &amp; AI Trading Desk</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">α</div>
+        <div>
+          <div class="brand-name">AlphaAgent</div>
+          <div class="brand-sub">Quant Research &amp; Risk Desk</div>
+        </div>
+      </div>
+
+      <div class="nav-group-label">Workspaces</div>
+      <button class="nav-btn active" data-view="copilot">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5Z"/></svg>
+        Command Center
+      </button>
+      <button class="nav-btn" data-view="risk">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        Portfolio Risk Lab
+      </button>
+      <button class="nav-btn" data-view="backtest">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="14 7 21 7 21 14"/></svg>
+        Backtest Studio
+      </button>
+
+      <div class="nav-group-label">Research</div>
+      <button class="nav-btn" data-view="fundamentals">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 16v-4M12 16V8M17 16v-6"/></svg>
+        Fundamentals &amp; Health
+      </button>
+      <button class="nav-btn" data-view="filings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
+        SEC 10-K Explorer
+      </button>
+
+      <div class="nav-group-label">Operations</div>
+      <button class="nav-btn" data-view="history">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        History &amp; Telemetry
+      </button>
+
+      <div class="sidebar-footer" id="sidebarStatus">
+        <div class="status-row"><span><span class="dot amber" id="dotLlm"></span>LLM</span><span class="mono" id="statLlm">Checking</span></div>
+        <div class="status-row"><span><span class="dot amber" id="dotDocker"></span>Sandbox</span><span class="mono" id="statDocker">Checking</span></div>
+        <div class="status-row"><span>Filings</span><span class="mono" id="statFilings">-</span></div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle Menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 class="page-title" id="pageTitle">Command Center</h1>
+            <div class="page-subtitle" id="pageSubtitle">One-stop AI copilot for VaR, stress testing, strategy backtests, fundamentals &amp; 10-K research</div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button class="cmd-trigger" id="cmdTrigger" title="Quick ticker jump">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            Quick Ticker <span class="kbd">Ctrl K</span>
+          </button>
+          <span class="badge badge-muted" id="modeBadge">Online</span>
+          <button class="icon-btn" id="themeToggle" title="Toggle Dark / Light theme" aria-label="Toggle theme">
+            <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- ==================== 1. COMMAND CENTER ==================== -->
+        <section class="view active" id="view-copilot">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Ask AlphaAgent</h2>
+                <div class="card-sub">Automatically routes to deterministic VaR engine, Altman Z audit, SEC 10-K RAG, or sandboxed backtester.</div>
+              </div>
+              <span class="badge badge-accent" id="copilotThreadBadge" style="display:none;"></span>
+            </div>
+            <textarea id="copilotQuery" placeholder="e.g. Compute 1-day 99% VaR for 40% AAPL 35% GOOGL 25% MSFT — or ask about Boeing 10-K risks, or backtest an RSI strategy on NVDA..."></textarea>
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:10px;">
+              <div class="chip-row" style="margin-top:0;">
+                <button class="chip" data-copilot-prompt="Compute 1-day 99% VaR for 40% AAPL 35% GOOGL 25% MSFT">VaR: Tech Big 3</button>
+                <button class="chip" data-copilot-prompt="Evaluate financial health and Altman Z-score of Boeing (BA)">Health: Boeing</button>
+                <button class="chip" data-copilot-prompt="What debt and FAA regulatory risks did Boeing disclose in their 10-K?">10-K: Boeing Risks</button>
+                <button class="chip" data-copilot-prompt="Test a 20 and 50 SMA crossover strategy on NVDA for the last 1 year">Backtest: NVDA SMA</button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button class="btn" id="copilotClearBtn">New Thread</button>
+                <button class="btn btn-primary" id="copilotRunBtn">Run Analysis</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="copilotAlert"></div>
+
+          <div class="grid grid-2" style="margin-top:16px;" id="copilotProgressWrap" hidden>
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Live Execution Timeline</h3>
+                <span class="badge badge-muted mono" id="copilotDuration">-</span>
+              </div>
+              <div class="timeline" id="copilotTimeline"></div>
+            </div>
+            <div class="card" id="copilotMetaCard">
+              <div class="card-header">
+                <h3 class="card-title">Run Summary</h3>
+                <span class="badge badge-accent" id="copilotIntentBadge">-</span>
+              </div>
+              <div id="copilotMetaBody" class="card-sub">Streaming run telemetry...</div>
+            </div>
+          </div>
+
+          <div id="copilotResults" style="margin-top:16px;"></div>
+        </section>
+
+        <!-- ==================== 2. PORTFOLIO RISK LAB ==================== -->
+        <section class="view" id="view-risk">
+          <div class="grid grid-risk">
+            <!-- Input Panel -->
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">Portfolio Specification</h2>
+                <span class="badge badge-green">0 LLM Tokens</span>
+              </div>
+
+              <div class="chip-row" style="margin:0 0 12px;">
+                <button class="chip" id="presetBig3">AAPL/GOOGL/MSFT</button>
+                <button class="chip" id="presetEqual2">Equal AAPL/MSFT</button>
+                <button class="chip" id="presetSingle">Single AAPL</button>
+              </div>
+
+              <div id="holdingsList"></div>
+              <button class="btn btn-sm" id="addHoldingBtn" style="width:100%;margin-bottom:10px;">+ Add Ticker</button>
+
+              <div class="weight-bar ok" id="weightSumBar">
+                <span>Weight Sum</span>
+                <strong class="mono" id="weightSumText">100.0%</strong>
+              </div>
+
+              <div class="field">
+                <label class="field-label"><span>Portfolio Value (USD)</span><span class="mono" id="valDisplay">$1,000,000</span></label>
+                <input type="number" id="riskValue" value="1000000" min="1000" step="10000" />
+              </div>
+
+              <div class="field">
+                <label class="field-label"><span>Lookback Window</span><span class="mono" id="lookbackDisplay">5 yrs</span></label>
+                <input type="range" id="riskLookback" min="1" max="15" value="5" />
+              </div>
+
+              <div class="field">
+                <label class="field-label"><span>Correlation Spike (ρ)</span><span class="mono" id="rhoDisplay">0.85</span></label>
+                <input type="range" id="riskRho" min="-0.30" max="1.00" step="0.01" value="0.85" />
+              </div>
+
+              <div class="field">
+                <label class="field-label"><span>Custom Shock (optional, e.g. AAPL=-0.15)</span></label>
+                <input type="text" id="riskShocks" placeholder="AAPL=-0.15, MSFT=-0.10" />
+              </div>
+
+              <div class="field" style="display:flex;justify-content:space-between;align-items:center;">
+                <label class="toggle-label"><input type="checkbox" id="riskOffline" checked /> Offline cache only</label>
+                <label class="toggle-label"><input type="checkbox" id="riskSavePlots" /> Save PNGs</label>
+              </div>
+
+              <button class="btn btn-primary" id="riskRunBtn" style="width:100%;">Compute VaR &amp; Stress Test</button>
+            </div>
+
+            <!-- Results Panel -->
+            <div>
+              <div id="riskAlert"></div>
+              <div id="riskEmpty" class="card empty-state">
+                <strong>Ready for Deterministic Risk Analysis</strong>
+                Configure holdings on the left and click <em>Compute VaR &amp; Stress Test</em>. Uses historical, parametric, and 500k-draw Monte Carlo models plus Kupiec &amp; Christoffersen backtests.
+              </div>
+              <div id="riskOutput" hidden>
+                <div class="grid grid-4" id="riskKpis" style="margin-bottom:16px;"></div>
+
+                <div class="card" id="riskCroCard">
+                  <div class="card-header">
+                    <h3 class="card-title">CRO Policy Limit Check</h3>
+                    <span class="badge" id="riskVerdictBadge">-</span>
+                  </div>
+                  <div id="riskLimitBars"></div>
+                  <div id="riskWarnings" style="margin-top:8px;"></div>
+                </div>
+
+                <div class="grid grid-2" style="margin-top:16px;">
+                  <div class="card">
+                    <div class="card-header"><h3 class="card-title">1-Day VaR &amp; Expected Shortfall</h3><span class="card-sub">95% vs 99%</span></div>
+                    <div class="chart-box" id="chartVar"></div>
+                  </div>
+                  <div class="card">
+                    <div class="card-header"><h3 class="card-title">Stress Scenarios &amp; Correlation Spike</h3><span class="card-sub">Instantaneous P&amp;L</span></div>
+                    <div class="chart-box" id="chartStress"></div>
+                  </div>
+                </div>
+
+                <div class="grid grid-2" style="margin-top:16px;">
+                  <div class="card">
+                    <div class="card-header"><h3 class="card-title">Baseline Correlation Matrix</h3><span class="card-sub" id="corrSub">-</span></div>
+                    <div id="chartCorr"></div>
+                  </div>
+                  <div class="card">
+                    <div class="card-header"><h3 class="card-title">Rolling VaR Breaches by Year</h3><span class="card-sub" id="btSub">-</span></div>
+                    <div class="chart-box" id="chartBreaches"></div>
+                  </div>
+                </div>
+
+                <div class="card" style="margin-top:16px;">
+                  <div class="card-header">
+                    <h3 class="card-title">Deterministic Audit Tables &amp; Modelling Limits</h3>
+                    <span class="card-sub mono" id="riskSampleInfo">-</span>
+                  </div>
+                  <div class="prose" id="riskTablesMd"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 3. STRATEGY BACKTEST STUDIO ==================== -->
+        <section class="view" id="view-backtest">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Strategy Backtest Studio</h2>
+                <div class="card-sub">Runs LLM code generation → AST security audit → Docker/local sandbox → self-healing → Adversarial CRO veto/re-hedge loop.</div>
+              </div>
+              <span class="badge badge-muted" id="btSandboxBadge">Zero-Trust Sandbox</span>
+            </div>
+
+            <div class="grid grid-4" style="margin-bottom:14px;">
+              <button class="chip" style="border-radius:10px;padding:12px;text-align:left;" data-bt-preset="sma">
+                <strong style="display:block;color:var(--text);">SMA Crossover</strong>
+                <span>20/50 trend following</span>
+              </button>
+              <button class="chip" style="border-radius:10px;padding:12px;text-align:left;" data-bt-preset="rsi">
+                <strong style="display:block;color:var(--text);">RSI Mean Reversion</strong>
+                <span>Buy &lt;30, exit &gt;70</span>
+              </button>
+              <button class="chip" style="border-radius:10px;padding:12px;text-align:left;" data-bt-preset="macd">
+                <strong style="display:block;color:var(--text);">MACD Momentum</strong>
+                <span>Histogram cross</span>
+              </button>
+              <button class="chip" style="border-radius:10px;padding:12px;text-align:left;" data-bt-preset="bb">
+                <strong style="display:block;color:var(--text);">Bollinger Breakout</strong>
+                <span>Upper band breakout</span>
+              </button>
+            </div>
+
+            <div class="grid grid-3" style="align-items:end;">
+              <div class="field" style="margin-bottom:0;">
+                <label class="field-label"><span>Ticker</span></label>
+                <input type="text" id="btTicker" value="NVDA" />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label class="field-label"><span>Lookback Period</span></label>
+                <select id="btPeriod">
+                  <option value="1 year">1 Year</option>
+                  <option value="2 years" selected>2 Years</option>
+                  <option value="3 years">3 Years</option>
+                </select>
+              </div>
+              <button class="btn btn-primary" id="btRunBtn">Run Sandboxed Backtest</button>
+            </div>
+            <div class="field" style="margin-top:12px;margin-bottom:0;">
+              <label class="field-label"><span>Strategy Prompt</span></label>
+              <input type="text" id="btPrompt" value="Test a 20 and 50 SMA crossover strategy on NVDA for the last 2 years" />
+            </div>
+          </div>
+
+          <div id="btAlert" style="margin-top:16px;"></div>
+          <div id="btOutput" style="margin-top:16px;"></div>
+        </section>
+
+        <!-- ==================== 4. FUNDAMENTALS & HEALTH ==================== -->
+        <section class="view" id="view-fundamentals">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Stock Fundamentals &amp; Solvency Audit</h2>
+                <div class="card-sub">Instant 0-token yfinance balance sheet, valuation, profitability &amp; Altman Z-Score breakdown.</div>
+              </div>
+              <span class="badge badge-green">0 LLM Tokens</span>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              <input type="text" id="fundTicker" value="AAPL" placeholder="Enter ticker (e.g. BA, NVDA, MSFT)" style="max-width:220px;" />
+              <button class="btn btn-primary" id="fundRunBtn">Audit Company</button>
+              <button class="btn" id="fundMemoBtn">Generate CFA Memo in Copilot</button>
+              <div class="chip-row" style="margin-top:0;">
+                <button class="chip" data-fund-t="AAPL">AAPL</button>
+                <button class="chip" data-fund-t="MSFT">MSFT</button>
+                <button class="chip" data-fund-t="NVDA">NVDA</button>
+                <button class="chip" data-fund-t="BA">BA</button>
+                <button class="chip" data-fund-t="TSLA">TSLA</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="fundAlert" style="margin-top:16px;"></div>
+          <div id="fundEmpty" class="card empty-state" style="margin-top:16px;">
+            <strong>Select a Ticker to Audit</strong>
+            Fetches live valuation multiples, profitability margins, debt/cash liquidity, and computes the Altman Z-Score deterministically.
+          </div>
+          <div id="fundOutput" hidden style="margin-top:16px;"></div>
+        </section>
+
+        <!-- ==================== 5. SEC 10-K EXPLORER ==================== -->
+        <section class="view" id="view-filings">
+          <div class="grid grid-2">
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Semantic 10-K Filing Search</h2><span class="badge badge-accent">ChromaDB RAG</span></div>
+              <div class="field">
+                <label class="field-label"><span>Query</span></label>
+                <input type="text" id="ragQuery" placeholder="e.g. single-source TSMC fabrication risks or FAA directives" />
+              </div>
+              <div class="grid grid-2" style="gap:10px;">
+                <div class="field">
+                  <label class="field-label"><span>Ticker Filter</span></label>
+                  <select id="ragTicker">
+                    <option value="ALL">All Filings</option>
+                    <option value="AAPL">AAPL</option>
+                    <option value="BA">BA</option>
+                    <option value="TSLA">TSLA</option>
+                    <option value="NVDA">NVDA</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label"><span>Top Chunks</span></label>
+                  <input type="number" id="ragTopK" min="1" max="12" value="4" />
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-primary" id="ragSearchBtn">Search Excerpts</button>
+                <button class="btn" id="ragAskBtn">Ask AI Copilot</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Upload &amp; Index Filing</h2><span class="card-sub">.md, .txt, .pdf (max 10 MB)</span></div>
+              <div class="dropzone" id="filingDropzone">
+                <strong style="display:block;margin-bottom:4px;">Drop a 10-K filing here or click to browse</strong>
+                <span class="card-sub">Include ticker or company name in filename (e.g. <code>msft_10k.pdf</code>)</span>
+                <input type="file" id="filingFileInput" accept=".md,.txt,.pdf" hidden />
+              </div>
+              <div id="uploadStatus" style="margin-top:10px;"></div>
+            </div>
+          </div>
+
+          <div id="ragAlert" style="margin-top:16px;"></div>
+          <div id="ragResults" style="margin-top:16px;"></div>
+
+          <div class="card" style="margin-top:16px;">
+            <div class="card-header">
+              <h3 class="card-title">Ingested Filings Library</h3>
+              <button class="btn btn-sm" id="refreshFilingsBtn">Refresh</button>
+            </div>
+            <div class="table-wrap" id="filingsTableWrap"></div>
+          </div>
+        </section>
+
+        <!-- ==================== 6. HISTORY & TELEMETRY ==================== -->
+        <section class="view" id="view-history">
+          <div class="grid grid-3" id="opsCards" style="margin-bottom:16px;"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Persisted Agent Threads (SQLite WAL)</h2>
+                <div class="card-sub">Inspect superstep checkpoints, resume interrupted runs, or delete threads.</div>
+              </div>
+              <button class="btn btn-sm" id="refreshHistoryBtn">Refresh</button>
+            </div>
+            <div class="table-wrap" id="threadsTableWrap"></div>
+          </div>
+
+          <div class="card" id="threadDetailCard" style="margin-top:16px;" hidden>
+            <div class="card-header">
+              <h3 class="card-title" id="threadDetailTitle">Checkpoint History</h3>
+              <button class="btn btn-sm" id="closeThreadDetailBtn">Close</button>
+            </div>
+            <div id="threadDetailBody"></div>
+          </div>
+
+          <div class="card" style="margin-top:16px;">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">OpenTelemetry Trace Waterfall</h2>
+                <div class="card-sub">Recent spans from <code>data/traces.jsonl</code> linked by <code>trace_id</code>.</div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <select id="traceFilterSelect" style="width:230px;"><option value="">Latest traces</option></select>
+                <button class="btn btn-sm" id="refreshTracesBtn">Refresh</button>
+              </div>
+            </div>
+            <div id="traceWaterfall"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Ctrl+K Quick Ticker Modal -->
+  <div class="modal-backdrop" id="cmdModal">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong style="font-size:14px;">Quick Ticker Jump</strong>
+        <button class="btn btn-sm" id="cmdCloseBtn">Esc</button>
+      </div>
+      <input type="text" id="cmdTickerInput" placeholder="Type ticker (e.g. NVDA, AAPL, BRK.B)..." />
+      <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end;">
+        <button class="btn" id="cmdToRiskBtn">Add to Risk Lab</button>
+        <button class="btn btn-primary" id="cmdToFundBtn">Open Fundamentals</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/charts.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

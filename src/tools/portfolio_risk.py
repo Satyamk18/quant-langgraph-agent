@@ -27,6 +27,7 @@ def run_portfolio_risk(
     options: Optional[RiskRunOptions] = None,
     data_source: Optional[str] = None,
     include_plots: bool = True,
+    offline: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Executes portfolio VaR, ES, stress tests, and backtest with OTel tracing."""
     artifact_dir = _resolve_artifact_dir(thread_id) if include_plots else None
@@ -45,4 +46,5 @@ def run_portfolio_risk(
             options=options,
             data_source=data_source,
             artifact_dir=artifact_dir,
+            offline=offline,
         )

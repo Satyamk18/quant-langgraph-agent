@@ -53,6 +53,40 @@ services:
       - checkpoint_data:/app/data
     restart: unless-stopped
 
+  # Web UI & FastAPI REST/SSE Server
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alpha-agent-web
+    command: ["uvicorn", "src.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - MODEL_NAME=${MODEL_NAME:-gemini-2.5-flash}
+      - ALPHA_CHECKPOINT_BACKEND=${ALPHA_CHECKPOINT_BACKEND:-sqlite}
+      - ALPHA_CHECKPOINT_DB=/app/data/checkpoints.sqlite
+      - ALPHA_REQUIRE_DOCKER_SANDBOX=${ALPHA_REQUIRE_DOCKER_SANDBOX:-0}
+      - ALPHA_OFFLINE=${ALPHA_OFFLINE:-0}
+      - ALPHA_CACHE_MAX_AGE_DAYS=${ALPHA_CACHE_MAX_AGE_DAYS:-30}
+      - ALPHA_CACHE_MAX_FILES=${ALPHA_CACHE_MAX_FILES:-200}
+      - ALPHA_MAX_VAR95_PCT=${ALPHA_MAX_VAR95_PCT:-3.0}
+      - ALPHA_MAX_ES99_PCT=${ALPHA_MAX_ES99_PCT:-7.0}
+      - ALPHA_MAX_STRESS_LOSS_PCT=${ALPHA_MAX_STRESS_LOSS_PCT:-12.0}
+      - OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-alpha-agent-web}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      - OTEL_EXPORTER_OTLP_HEADERS=${OTEL_EXPORTER_OTLP_HEADERS:-}
+      - LANGSMITH_TRACING=${LANGSMITH_TRACING:-false}
+      - LANGSMITH_API_KEY=${LANGSMITH_API_KEY:-}
+      - LANGSMITH_PROJECT=${LANGSMITH_PROJECT:-alpha-agent}
+    volumes:
+      - ./outputs:/app/outputs
+      - chroma_data:/app/data/chroma_db
+      - checkpoint_data:/app/data
+    restart: unless-stopped
+
   # Hardened backtest execution sandbox image builder
   sandbox-builder:
     build:

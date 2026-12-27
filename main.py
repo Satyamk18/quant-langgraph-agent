@@ -386,10 +386,19 @@ def main():
     parser.add_argument("--lookback-years", type=int, default=5, help="Lookback window in years for --var (1-15)")
     parser.add_argument("--rho", type=float, default=0.85, help="Correlation spike rho for --var")
     parser.add_argument("--offline", action="store_true", help="Use cached prices only (sets ALPHA_OFFLINE=1)")
+    parser.add_argument("--ui", action="store_true", help="Launch the AlphaAgent Web UI (FastAPI + Uvicorn)")
+    parser.add_argument("--host", type=str, default="127.0.0.1", help="Host interface for --ui (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8000, help="Port for --ui (default: 8000)")
     args = parser.parse_args()
 
     if args.offline:
         os.environ["ALPHA_OFFLINE"] = "1"
+
+    if args.ui:
+        import uvicorn
+        console.print(f"[bold cyan]Starting AlphaAgent Web UI at http://{args.host}:{args.port}[/bold cyan]")
+        uvicorn.run("src.api.app:create_app", factory=True, host=args.host, port=args.port, reload=False)
+        return
 
     if args.var:
         from src.observability import flush_traces

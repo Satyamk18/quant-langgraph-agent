@@ -42,7 +42,11 @@ def ingest_filings(filings_dir: str = DEFAULT_FILINGS_DIR, persist_directory: st
     os.makedirs(filings_dir, exist_ok=True)
     os.makedirs(persist_directory, exist_ok=True)
     
-    files = glob.glob(os.path.join(filings_dir, "*.md")) + glob.glob(os.path.join(filings_dir, "*.txt"))
+    files = (
+        glob.glob(os.path.join(filings_dir, "*.md"))
+        + glob.glob(os.path.join(filings_dir, "*.txt"))
+        + glob.glob(os.path.join(filings_dir, "*.pdf"))
+    )
     if not files:
         return 0
         
@@ -54,8 +58,16 @@ def ingest_filings(filings_dir: str = DEFAULT_FILINGS_DIR, persist_directory: st
     )
     
     for file_path in files:
-        with open(file_path, "r", encoding="utf-8") as f:
-            text = f.read()
+        if file_path.lower().endswith(".pdf"):
+            from pypdf import PdfReader
+
+            reader = PdfReader(file_path)
+            text = "\n\n".join((page.extract_text() or "") for page in reader.pages)
+        else:
+            with open(file_path, "r", encoding="utf-8") as f:
+                text = f.read()
+        if not text.strip():
+            continue
             
         ticker = extract_ticker_from_path(file_path)
         base_name = os.path.basename(file_path)

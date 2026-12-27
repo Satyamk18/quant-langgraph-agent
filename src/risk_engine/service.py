@@ -54,6 +54,7 @@ def analyze_portfolio(
     *,
     data_source: Optional[str] = None,
     artifact_dir: Optional[str | Path] = None,
+    offline: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Runs the full deterministic VaR, ES, stress, correlation-spike, and backtest pipeline."""
     opts = options or RiskRunOptions()
@@ -83,7 +84,7 @@ def analyze_portfolio(
     ):
         if prices is None:
             start_s, end_s = resolve_window(spec.lookback_years)
-            cleaned_prices, resolved_source = fetch_price_history(tickers, start_s, end_s)
+            cleaned_prices, resolved_source = fetch_price_history(tickers, start_s, end_s, offline=offline)
         else:
             cleaned_prices = clean_prices(prices, tickers)
             resolved_source = data_source or "Provided fixture"

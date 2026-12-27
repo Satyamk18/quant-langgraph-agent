@@ -216,6 +216,28 @@ docker compose up -d mcp-server
 
 ---
 
+## 🌐 Web UI Product Layer (`src/api/`)
+
+Launch the clean, zero-Node, self-contained **6-workspace institutional web UI** directly from Python (binds to `127.0.0.1:8000` by default):
+
+```bash
+python main.py --ui
+# or:
+uvicorn src.api.app:create_app --factory --host 127.0.0.1 --port 8000
+# or via Docker Compose:
+docker compose up web
+```
+
+**Workspaces included:**
+1. **Command Center (AI Copilot):** Natural-language prompt box with live LangGraph SSE step timeline, result cards, safe markdown rendering, and thread persistence.
+2. **Portfolio Risk Lab:** Instant **0-token** VaR/ES calculator with live weight-sum validation, custom shocks, correlation-spike slider, offline toggle, interactive SVG charts (VaR/ES bars, stress P&L, correlation heatmap, yearly breaches), and CRO limit gauges.
+3. **Strategy Backtest Studio:** Preset strategy cards (SMA, RSI, MACD, Bollinger) streaming the AST + Docker/local sandbox execution, self-healing retries, and Adversarial CRO verdict + code viewer.
+4. **Fundamentals & Health:** Instant **0-token** valuation/profitability/solvency breakdown with visual **Altman Z-Score** semicircle gauge.
+5. **SEC 10-K Explorer:** Ticker-filtered ChromaDB RAG search and `.md`/`.txt`/`.pdf` filing upload (10 MB cap, sanitized filenames).
+6. **History & Telemetry:** SQLite WAL thread browser (inspect checkpoints, resume, delete), OTel trace waterfall (`data/traces.jsonl`), active exporters, and CRO limit summary.
+
+---
+
 ## 📉 Portfolio VaR & Stress-Test Risk Engine (`src/risk_engine/`)
 
 AlphaAgent integrates a deterministic, in-process **Portfolio Risk Engine** (zero LLM math, zero sandbox overhead) covering 1-day Value-at-Risk (historical, parametric, Monte Carlo), Expected Shortfall (CVaR), instantaneous stress scenarios, correlation-spike stress, rolling VaR backtesting with Kupiec POF, and a deterministic CRO limit check.
